@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MIT
+#
+# Sound Open Firmware (SOF) for the audio DSP of Intel Bay Trail, which the
+# intel_lpe driver loads. The image and its licence come from the sof-bin
+# repository of the SOF project, pinned by commit and checked against their
+# SHA-256. sof-bin publishes Bay Trail images up to SOF 2.2.
+local sofFirmwarePackage = intel_sof_baytrail_firmware.hpkg ;
+HaikuPackage $(sofFirmwarePackage) ;
+
+local sofBin
+	= https://raw.githubusercontent.com/thesofproject/sof-bin/fcd5ae85ead7ecd67ff199335b61fac825843ca0 ;
+
+local sofFirmware = [ DownloadFile sof-byt.ri
+	: $(sofBin)/v2.2.x/sof-v2.2/sof-byt.ri
+	:
+	: 48b632b245ddb52f121b78b3fea4fcd232bb6185f869e7d17deb91aee71bcb12 ] ;
+local licenseFile = [ DownloadFile LICENCE.sof
+	: $(sofBin)/LICENCE.Intel
+	:
+	: 80169325f69cf8288ff225b590ca4bf2e8e2a15759076616fae0bfe2610427c9 ] ;
+
+AddFilesToPackage data firmware intel sof : $(sofFirmware) ;
+AddFilesToPackage data licenses : $(licenseFile) : "Sound Open Firmware" ;
+
+BuildHaikuPackage $(sofFirmwarePackage) : intel_sof_baytrail_firmware ;
