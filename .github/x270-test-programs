@@ -1,0 +1,2 @@
+# Test programs copied to /boot/home/tests in the test image.
+wchar_thread_test
