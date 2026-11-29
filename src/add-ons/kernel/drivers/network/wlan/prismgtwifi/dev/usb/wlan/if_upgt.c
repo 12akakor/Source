@@ -560,11 +560,13 @@ upgt_set_led(struct upgt_softc *sc, int action)
 	case UPGT_LED_BLINK:
 		if (sc->sc_state != IEEE80211_S_RUN) {
 			STAILQ_INSERT_TAIL(&sc->sc_tx_inactive, data_cmd, next);
+			UPGT_STAT_INC(sc, st_tx_inactive);
 			return;
 		}
 		if (sc->sc_led_blink) {
 			/* previous blink was not finished */
 			STAILQ_INSERT_TAIL(&sc->sc_tx_inactive, data_cmd, next);
+			UPGT_STAT_INC(sc, st_tx_inactive);
 			return;
 		}
 		led->mode = htole16(UPGT_LED_MODE_SET);
@@ -577,6 +579,7 @@ upgt_set_led(struct upgt_softc *sc, int action)
 		break;
 	default:
 		STAILQ_INSERT_TAIL(&sc->sc_tx_inactive, data_cmd, next);
+		UPGT_STAT_INC(sc, st_tx_inactive);
 		return;
 	}
 
@@ -875,6 +878,7 @@ upgt_watchdog(void *arg)
 			device_printf(sc->sc_dev, "watchdog timeout\n");
 			/* upgt_init(sc); XXX needs a process context ? */
 			counter_u64_add(ic->ic_oerrors, 1);
+			callout_reset(&sc->sc_watchdog_ch, hz, upgt_watchdog, sc);
 			return;
 		}
 		callout_reset(&sc->sc_watchdog_ch, hz, upgt_watchdog, sc);
@@ -1670,6 +1674,16 @@ upgt_fw_load(struct upgt_softc *sc)
 		}
 		n = upgt_fw_copy((const uint8_t *)fw->data + offset,
 		    data_cmd->buf, bsize, &outlen);
+		if (n == 0) {
+			/* An escaped byte with no room for its pair: stop here
+			 * instead of looping on the same offset for ever. */
+			STAILQ_INSERT_HEAD(&sc->sc_tx_inactive, data_cmd, next);
+			UPGT_STAT_INC(sc, st_tx_inactive);
+			device_printf(sc->sc_dev,
+			    "invalid firmware block at offset %zu\n", offset);
+			error = EIO;
+			goto fail;
+		}
 		data_cmd->buflen = outlen;
 		upgt_bulk_tx(sc, data_cmd);
 
@@ -2089,9 +2103,12 @@ upgt_free_tx(struct upgt_softc *sc)
 
 		if (data->ni != NULL)
 			ieee80211_free_node(data->ni);
+		if (data->m != NULL)
+			m_freem(data->m);
 
 		data->buf = NULL;
 		data->ni = NULL;
+		data->m = NULL;
 	}
 }
 
@@ -2447,5 +2464,5 @@ DRIVER_MODULE(if_upgt, uhub, upgt_driver, NULL, NULL);
 MODULE_VERSION(if_upgt, 1);
 MODULE_DEPEND(if_upgt, usb, 1, 1, 1);
 MODULE_DEPEND(if_upgt, wlan, 1, 1, 1);
-MODULE_DEPEND(if_upgt, upgtfw_fw, 1, 1, 1);
+MODULE_DEPEND(if_upgt, firmware, 1, 1, 1);
 USB_PNP_HOST_INFO(upgt_devs);
