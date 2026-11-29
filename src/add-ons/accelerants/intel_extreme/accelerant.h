@@ -119,6 +119,7 @@ extern uint16 pipe_x_offset(uint32 pipe);
 
 // memory.cpp
 extern void intel_free_memory(addr_t base);
-extern status_t intel_allocate_memory(size_t size, uint32 flags, addr_t &base);
+extern status_t intel_allocate_memory(size_t size, uint32 flags, addr_t &base,
+	size_t alignment = 0);
 
 #endif	/* INTEL_EXTREME_ACCELERANT_H */

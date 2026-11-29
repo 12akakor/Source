@@ -142,10 +142,9 @@ set_frame_buffer_registers(uint32 offset, uint32 hStart)
 		|| sharedInfo.device_type.InFamily(INTEL_FAMILY_SER5)
 		|| sharedInfo.device_type.InFamily(INTEL_FAMILY_LAKE)
 		|| sharedInfo.device_type.InFamily(INTEL_FAMILY_SOC0)) {
-		// Alder Lake's PLANE_OFFSET is the same x/y register (PLANE_SURF needs 4K alignment)
+		// Alder Lake's PLANE_OFFSET is the same x/y register (PLANE_SURF needs 4K alignment).
+		// Valleyview and Cherryview scan a linear surface from DSPLINOFF, like Ivy Bridge.
 		if (sharedInfo.device_type.InGroup(INTEL_GROUP_HAS)
-			|| sharedInfo.device_type.InGroup(INTEL_GROUP_VLV)
-			|| sharedInfo.device_type.InGroup(INTEL_GROUP_CHV)
 			|| sharedInfo.device_type.InGroup(INTEL_GROUP_BDW)
 //			|| sharedInfo.device_type.InGroup(INTEL_GROUP_SKY)
 			|| sharedInfo.device_type.InGroup(INTEL_GROUP_KBY)
@@ -597,9 +596,13 @@ intel_set_display_mode(display_mode* mode)
 
 	intel_free_memory(sharedInfo.frame_buffer);
 
+	// Valleyview and Cherryview scan a linear surface only from a 128 KB
+	// boundary (Linux: vlv_plane_min_alignment())
+	size_t alignment = sharedInfo.device_type.InGroup(INTEL_GROUP_VLV)
+		|| sharedInfo.device_type.InGroup(INTEL_GROUP_CHV) ? 128 * 1024 : 0;
 	addr_t base;
 	if (intel_allocate_memory(bytesPerRow * target.virtual_height, 0,
-			base) < B_OK) {
+			base, alignment) < B_OK) {
 		// oh, how did that happen? Unfortunately, there is no really good way
 		// back. Try to restore a framebuffer for the previous mode, at least.
 		if (intel_allocate_memory(sharedInfo.current_mode.virtual_height
