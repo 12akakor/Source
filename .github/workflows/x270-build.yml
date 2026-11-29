@@ -92,7 +92,7 @@ jobs:
           # Test programs a test/ branch lists (one jam target per line) go
           # into /boot/home/tests, so they can be run on the machine itself.
           if [ -s .github/x270-test-programs ]; then
-            TESTS="$(grep -v '^#' .github/x270-test-programs | tr '\n' ' ')"
+            TESTS="$({ grep -v '^#' .github/x270-test-programs || true; } | tr '\n' ' ')"
             echo "AddFilesToHaikuImage home tests : ${TESTS} ;" \
               >> build/jam/UserBuildConfig
           fi
