@@ -11,7 +11,9 @@
  *
  * The firmware notifies the device with 0x80 and hands out the events with
  * MHKP; MHKA lists the keys it can report, MHKM enables them one by one and
- * MHKC turns reporting on. The event codes and method conventions were
+ * MHKC turns reporting on. When the firmware has MMTS, the microphone mute
+ * LED is published as /dev/misc/mic_mute_led: writing "1" lights it and
+ * "0" turns it off (setvolume does this). The event codes and method conventions were
  * checked against Linux's drivers/platform/x86/thinkpad_acpi.c; no code was
  * taken from Linux.
  */
@@ -36,6 +38,8 @@
 
 #define THINKPAD_HKEY_KEYBOARD_BASENAME		"input/keyboard/thinkpad_hkey/%d"
 #define THINKPAD_HKEY_PATHID_GENERATOR		"thinkpad_hkey/path_id"
+#define MIC_MUTE_LED_PATH					"misc/mic_mute_led"
+	// also used by setvolume
 
 #define HKEY_NOTIFY_EVENT					0x80
 
@@ -124,6 +128,8 @@ typedef struct thinkpad_hkey_device {
 	acpi_device_module_info* acpi;
 	acpi_device				acpi_cookie;
 	bool					notify_installed;
+	bool					mic_mute_led;
+		// the firmware has MMTS
 
 	sem_id					lock;
 		// protects the key queue; only taken in thread context (the ACPI
@@ -138,6 +144,8 @@ typedef struct thinkpad_hkey_device {
 
 typedef struct thinkpad_hkey_cookie {
 	thinkpad_hkey_device*	device;
+	bool					led;
+		// opened as the microphone mute LED, not as the keyboard
 	volatile bool			closed;
 } thinkpad_hkey_cookie;
 
@@ -299,6 +307,7 @@ thinkpad_hkey_open(void* _device, const char* path, int openMode,
 		return B_NO_MEMORY;
 
 	cookie->device = (thinkpad_hkey_device*)_device;
+	cookie->led = strcmp(path, MIC_MUTE_LED_PATH) == 0;
 	*_cookie = cookie;
 	return B_OK;
 }
@@ -308,6 +317,8 @@ static status_t
 thinkpad_hkey_close(void* _cookie)
 {
 	thinkpad_hkey_cookie* cookie = (thinkpad_hkey_cookie*)_cookie;
+	if (cookie->led)
+		return B_OK;
 
 	// Wake up a reader blocked in KB_READ; it loops and sees the flag.
 	cookie->closed = true;
@@ -370,11 +381,25 @@ thinkpad_hkey_read(void* cookie, off_t position, void* buffer,
 
 
 static status_t
-thinkpad_hkey_write(void* cookie, off_t position, const void* buffer,
+thinkpad_hkey_write(void* _cookie, off_t position, const void* buffer,
 	size_t* _length)
 {
-	*_length = 0;
-	return B_NOT_ALLOWED;
+	thinkpad_hkey_cookie* cookie = (thinkpad_hkey_cookie*)_cookie;
+
+	char value;
+	if (!cookie->led || *_length == 0) {
+		*_length = 0;
+		return B_NOT_ALLOWED;
+	}
+	if (!IS_USER_ADDRESS(buffer) || user_memcpy(&value, buffer, 1) != B_OK)
+		return B_BAD_ADDRESS;
+
+	// MMTS takes 2 for on and 0 for off
+	status_t status = hkey_call(cookie->device, "MMTS", 1,
+		value == '1' ? 2 : 0, 0, NULL);
+	if (status != B_OK)
+		*_length = 0;
+	return status;
 }
 
 
@@ -383,6 +408,8 @@ thinkpad_hkey_control(void* cookie, uint32 op, void* arg, size_t length)
 {
 	switch (op) {
 		case KB_READ:
+			if (((thinkpad_hkey_cookie*)cookie)->led)
+				return B_DEV_INVALID_IOCTL;
 			return thinkpad_hkey_read_key((thinkpad_hkey_cookie*)cookie, arg,
 				length);
 
@@ -480,6 +507,11 @@ thinkpad_hkey_init_driver(device_node* node, void** _driverCookie)
 
 	hkey_enable(device);
 
+	// the microphone is not muted at boot
+	device->mic_mute_led = hkey_call(device, "MMTS", 1, 0, 0, NULL) == B_OK;
+	if (device->mic_mute_led)
+		dprintf("thinkpad_hkey: microphone mute LED available\n");
+
 	if (get_module(B_ACPI_MODULE_NAME, (module_info**)&sACPI) == B_OK) {
 		status_t diag = sACPI->install_notify_handler(
 			(acpi_handle)~(addr_t)0, ACPI_ALL_NOTIFY, diag_global_notify,
@@ -524,8 +556,13 @@ thinkpad_hkey_register_child_devices(void* driverCookie)
 	char name[B_DEV_NAME_LENGTH];
 	snprintf(name, sizeof(name), THINKPAD_HKEY_KEYBOARD_BASENAME, pathID);
 
-	return sDeviceManager->publish_device(device->node, name,
+	status_t status = sDeviceManager->publish_device(device->node, name,
 		THINKPAD_HKEY_KEYBOARD_MODULE_NAME);
+	if (status == B_OK && device->mic_mute_led) {
+		sDeviceManager->publish_device(device->node, MIC_MUTE_LED_PATH,
+			THINKPAD_HKEY_KEYBOARD_MODULE_NAME);
+	}
+	return status;
 }
 
 
