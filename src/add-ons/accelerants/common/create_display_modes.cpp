@@ -121,6 +121,7 @@ private:
 			void				_RemoveModeAt(uint32 index);
 			void				_AddBaseMode(uint16 width, uint16 height,
 									uint32 refresh);
+			display_mode*		_FindMode(uint16 width, uint16 height) const;
 			display_mode*		_FindMode(const display_mode& mode) const;
 
 private:
@@ -304,10 +305,12 @@ ModeList::AddModes(edid1_info* info)
 	for (uint32 i = 0; i < kNumBaseModes; i++) {
 		const display_mode& mode = kBaseModeList[i];
 
-		// Check if a mode with this resolution and refresh rate already
-		// exists
+		// Check if a mode with this resolution already exists. With range
+		// limits to check against, another refresh rate of a size is welcome;
+		// without them, only sizes the EDID does not list are added.
 
-		if (_FindMode(mode) != NULL)
+		if (hasRanges ? _FindMode(mode) != NULL
+				: _FindMode(mode.timing.h_display, mode.timing.v_display) != NULL)
 			continue;
 
 		// Check monitor limits
@@ -431,6 +434,20 @@ ModeList::_AddBaseMode(uint16 width, uint16 height, uint32 refresh)
 	fill_display_mode(width, height, &mode);
 
 	_AddMode(mode);
+}
+
+
+display_mode*
+ModeList::_FindMode(uint16 width, uint16 height) const
+{
+	for (uint32 i = 0; i < fCount; i++) {
+		const display_mode& mode = fModes[i];
+
+		if (mode.timing.h_display == width && mode.timing.v_display == height)
+			return &fModes[i];
+	}
+
+	return NULL;
 }
 
 
