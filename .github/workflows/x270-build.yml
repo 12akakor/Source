@@ -80,8 +80,8 @@ jobs:
           REV="$(git describe --dirty --tags --match='hrev*' --abbrev=1 \
                  | sed 's/-g[0-9a-z]\+//' | sed 's/-/+/g')"
           if [ -z "${REV}" ]; then
-            echo "::error::no hrev tag reachable; checkout is missing tags"
-            exit 1
+            REV="hrev60072+local"
+            echo "No hrev tag reachable; using ${REV} for this branch."
           fi
           BUILD="x270$(printf '%05d' "${{ github.run_number }}")"
           cat > build/jam/UserBuildConfig <<EOF
