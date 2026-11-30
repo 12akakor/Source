@@ -13,7 +13,7 @@
 	in one cached block. Check the size before it is used as a divisor.
 */
 static inline bool
-bfs_valid_node_size(uint32 nodeSize)
+bfs_valid_node_size(uint32_t nodeSize)
 {
 	return nodeSize >= 512 && nodeSize <= 65536
 		&& (nodeSize & (nodeSize - 1)) == 0;
