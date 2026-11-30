@@ -13,6 +13,8 @@
 #include <shared/locks.h>
 #include <system/tls.h>
 
+#include <libroot/r5_malloc_mutex.h>
+
 #include "PagesAllocator.h"
 
 
@@ -161,7 +163,7 @@ valloc(size_t size)
 /* malloc implementation */
 
 #define _MALLOC_MUTEXES 32
-static mutex sMallocMutexes[_MALLOC_MUTEXES];
+static struct r5_padded_mutex sMallocMutexes[_MALLOC_MUTEXES];
 static pthread_once_t sThreadedMallocInitOnce = PTHREAD_ONCE_INIT;
 
 static int32 sNextMallocThreadID = 1;
@@ -173,14 +175,14 @@ static void _malloc_init(int from_rthreads);
 static inline void
 _MALLOC_LOCK(int32 index)
 {
-	mutex_lock(&sMallocMutexes[index]);
+	mutex_lock(&sMallocMutexes[index].lock);
 }
 
 
 static inline void
 _MALLOC_UNLOCK(int32 index)
 {
-	mutex_unlock(&sMallocMutexes[index]);
+	mutex_unlock(&sMallocMutexes[index].lock);
 }
 
 
@@ -189,7 +191,7 @@ init_threaded_malloc()
 {
 	u_int i;
 	for (i = 2; i < _MALLOC_MUTEXES; i++)
-		mutex_init(&sMallocMutexes[i], "heap mutex");
+		mutex_init(&sMallocMutexes[i].lock, "heap mutex");
 
 	_MALLOC_LOCK(0);
 	_malloc_init(1);
@@ -202,8 +204,8 @@ __init_heap()
 {
 	tls_set(TLS_MALLOC_SLOT, (void*)0);
 	__init_pages_allocator();
-	mutex_init(&sMallocMutexes[0], "heap mutex");
-	mutex_init(&sMallocMutexes[1], "heap mutex");
+	mutex_init(&sMallocMutexes[0].lock, "heap mutex");
+	mutex_init(&sMallocMutexes[1].lock, "heap mutex");
 	_malloc_init(0);
 	return B_OK;
 }
@@ -259,7 +261,7 @@ __heap_after_fork_child()
 	u_int i;
 	u_int nmutexes = mopts_nmutexes();
 	for (i = 0; i < nmutexes; i++)
-		mutex_init(&sMallocMutexes[i], "heap mutex");
+		mutex_init(&sMallocMutexes[i].lock, "heap mutex");
 
 	__pages_allocator_after_fork(0);
 }
