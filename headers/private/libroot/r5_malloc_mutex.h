@@ -7,6 +7,7 @@
 #define R5_MALLOC_MUTEX_H
 
 #include <OS.h>
+#include <shared/locks.h>
 
 
 /*!	One malloc lock per cache line. Two locks sharing a line make unrelated
