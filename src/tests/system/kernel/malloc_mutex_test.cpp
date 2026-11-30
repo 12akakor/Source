@@ -53,6 +53,7 @@ main()
 		(int)sizeof(struct r5_padded_mutex),
 		aligned && padded ? "PASS" : "FAIL");
 
+	bigtime_t start = system_time();
 	worker_data data[4];
 	thread_id threads[4];
 	for (int32 i = 0; i < 4; i++) {
@@ -64,6 +65,7 @@ main()
 	}
 
 	int32 failures = aligned && padded ? 0 : 1;
+	bigtime_t elapsed = system_time() - start;
 	for (int32 i = 0; i < 4; i++) {
 		status_t status = B_ERROR;
 		wait_for_thread(threads[i], &status);
@@ -72,6 +74,7 @@ main()
 			failures++;
 	}
 
+	printf("  80000 allocations in %" B_PRId64 " us\n", elapsed);
 	printf("malloc_mutex_test: %s (%d failure(s))\n",
 		failures == 0 ? "PASS" : "FAIL", failures);
 	return failures == 0 ? 0 : 1;

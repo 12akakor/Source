@@ -8,6 +8,7 @@ SubDirHdrs [ FDirName $(HAIKU_TOP) src add-ons kernel file_systems bfs ] ;
 SimpleTest bfs_node_size_test : bfs_node_size_test.cpp ;
 
 UsePrivateHeaders input ;
+SubDirHdrs [ FDirName $(HAIKU_TOP) src add-ons input_server devices mouse ] ;
 SimpleTest touchpad_speed_test : touchpad_speed_test.cpp ;
 
 UsePrivateHeaders interface mount shared storage support tracker ;
