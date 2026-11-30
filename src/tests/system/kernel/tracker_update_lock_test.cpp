@@ -87,6 +87,11 @@ main()
 	while (!sViewLocked && tries++ < 10000)
 		snooze(1000);
 
+	if (!sViewLocked) {
+		printf("tracker_update_lock_test: FAIL (view looper did not start)\n");
+		return 1;
+	}
+
 	poses.DoPeriodicUpdate(false);
 
 	status_t status = B_ERROR;

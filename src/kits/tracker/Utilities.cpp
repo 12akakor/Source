@@ -269,8 +269,10 @@ PeriodicUpdatePoses::DoPeriodicUpdate(bool forceRedraw)
 		return;
 
 	struct pending_update {
-		BPose*		pose;
-		BPoseView*	view;
+		BPose*					pose;
+		BPoseView*				view;
+		PeriodicUpdateCallback	callback;
+		void*					cookie;
 	};
 
 	int32 count = fPoseList.CountItems();
@@ -282,14 +284,10 @@ PeriodicUpdatePoses::DoPeriodicUpdate(bool forceRedraw)
 			|| periodic->callback == NULL) {
 			continue;
 		}
-		if (!(periodic->callback(periodic->pose, periodic->cookie)
-				|| forceRedraw)) {
-			continue;
-		}
-		if (pending == NULL)
-			continue;
 		pending[pendingCount].pose = periodic->pose;
 		pending[pendingCount].view = periodic->pose_view;
+		pending[pendingCount].callback = periodic->callback;
+		pending[pendingCount].cookie = periodic->cookie;
 		pendingCount++;
 	}
 	fLock->Unlock();
@@ -297,6 +295,10 @@ PeriodicUpdatePoses::DoPeriodicUpdate(bool forceRedraw)
 	for (int32 index = 0; index < pendingCount; index++) {
 		BPose* pose = pending[index].pose;
 		BPoseView* view = pending[index].view;
+		if (!(forceRedraw
+				|| pending[index].callback(pose, pending[index].cookie))) {
+			continue;
+		}
 		if (!view->LockLooper())
 			continue;
 
