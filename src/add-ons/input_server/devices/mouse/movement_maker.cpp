@@ -123,11 +123,10 @@ MovementMaker::SetSpecs(const touchpad_specs& specs)
 
 	fSpecs = specs;
 
-	fAreaWidth = fSpecs.areaEndX - fSpecs.areaStartX;
-	fAreaHeight = fSpecs.areaEndY - fSpecs.areaStartY;
-
 	// calibrated on the synaptics touchpad
-	fSpeed = SYN_WIDTH / fAreaWidth;
+	touchpad_area_and_speed(fSpecs.areaEndX - fSpecs.areaStartX,
+		fSpecs.areaEndY - fSpecs.areaStartY, SYN_WIDTH, SYN_HEIGHT,
+		fAreaWidth, fAreaHeight, fSpeed);
 	fSmallMovement = 3 / fSpeed;
 }
 
