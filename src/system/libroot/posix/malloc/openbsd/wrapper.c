@@ -10,9 +10,10 @@
 
 #include <errno_private.h>
 #include <libroot_private.h>
-#include <libroot/r5_malloc_mutex.h>
 #include <shared/locks.h>
 #include <system/tls.h>
+
+#include <libroot/r5_malloc_mutex.h>
 
 #include "PagesAllocator.h"
 
