@@ -7,7 +7,6 @@ The script runs five tests and writes every PASS/FAIL line to
 /boot/home/tests/RESULTS.txt.
 
   bfs_node_size_test      shared B+Tree node-size validator
-  bfsBtreeTest -c         the real bplustree_header::IsValid() call site
   touchpad_speed_test     touchpad area and speed clamping
   tracker_update_lock_test  pose list / pose view lock order
   malloc_mutex_test       malloc lock alignment and four concurrent workers
