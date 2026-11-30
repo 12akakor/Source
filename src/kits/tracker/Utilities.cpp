@@ -262,20 +262,61 @@ PeriodicUpdatePoses::RemovePose(BPose* pose, void** cookie)
 void
 PeriodicUpdatePoses::DoPeriodicUpdate(bool forceRedraw)
 {
+	// Do not take a window lock while holding fLock. Unmount runs on the
+	// window thread and takes fLock from ~BPose, so the two lock orders
+	// deadlock (Haiku #12050).
 	if (!fLock->Lock())
 		return;
 
+	struct pending_update {
+		BPose*		pose;
+		BPoseView*	view;
+	};
+
 	int32 count = fPoseList.CountItems();
+	pending_update* pending = count > 0 ? new pending_update[count] : NULL;
+	int32 pendingCount = 0;
 	for (int32 index = 0; index < count; index++) {
 		periodic_pose* periodic = fPoseList.ItemAt(index);
-		if ((periodic->callback(periodic->pose, periodic->cookie)
-			|| forceRedraw) && periodic->pose_view->LockLooper()) {
-			periodic->pose_view->UpdateIcon(periodic->pose);
-			periodic->pose_view->UnlockLooper();
+		if (periodic->pose == NULL || periodic->pose_view == NULL
+			|| periodic->callback == NULL) {
+			continue;
 		}
+		if (!(periodic->callback(periodic->pose, periodic->cookie)
+				|| forceRedraw)) {
+			continue;
+		}
+		if (pending == NULL)
+			continue;
+		pending[pendingCount].pose = periodic->pose;
+		pending[pendingCount].view = periodic->pose_view;
+		pendingCount++;
 	}
-
 	fLock->Unlock();
+
+	for (int32 index = 0; index < pendingCount; index++) {
+		BPose* pose = pending[index].pose;
+		BPoseView* view = pending[index].view;
+		if (!view->LockLooper())
+			continue;
+
+		bool live = false;
+		if (fLock->Lock()) {
+			int32 current = fPoseList.CountItems();
+			for (int32 i = 0; i < current; i++) {
+				periodic_pose* periodic = fPoseList.ItemAt(i);
+				if (periodic->pose == pose && periodic->pose_view == view) {
+					live = true;
+					break;
+				}
+			}
+			fLock->Unlock();
+		}
+		if (live)
+			view->UpdateIcon(pose);
+		view->UnlockLooper();
+	}
+	delete[] pending;
 }
 
 
