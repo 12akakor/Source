@@ -638,9 +638,50 @@ usage(char* program)
 }
 
 
+// Check the real bplustree_header::IsValid() from BPlusTree.cpp. A corrupt
+// node size of 0 used to divide by zero in the kernel (Haiku #14180).
+static int
+check_header_sizes()
+{
+	static const struct {
+		uint32_t	size;
+		bool		valid;
+	} kCases[] = {
+		{ 0, false }, { 1, false }, { 511, false }, { 513, false },
+		{ 1000, false }, { 65535, false }, { 131072, false },
+		{ 512, true }, { 1024, true }, { 2048, true }, { 65536, true }
+	};
+
+	int failures = 0;
+	for (uint32_t i = 0; i < sizeof(kCases) / sizeof(kCases[0]); i++) {
+		bplustree_header header;
+		memset(&header, 0, sizeof(header));
+		header.magic = HOST_ENDIAN_TO_BFS_INT32(BPLUSTREE_MAGIC);
+		header.node_size = HOST_ENDIAN_TO_BFS_INT32(kCases[i].size);
+		header.root_node_pointer = HOST_ENDIAN_TO_BFS_INT64(1024);
+		header.free_node_pointer = HOST_ENDIAN_TO_BFS_INT64(BPLUSTREE_NULL);
+		header.maximum_size = HOST_ENDIAN_TO_BFS_INT64(1024 * 1024);
+
+		bool actual = header.IsValid();
+		bool expected = kCases[i].valid;
+		printf("  header size %7u: %-7s (expected %-7s) %s\n", kCases[i].size,
+			actual ? "valid" : "invalid", expected ? "valid" : "invalid",
+			actual == expected ? "PASS" : "FAIL");
+		if (actual != expected)
+			failures++;
+	}
+	printf("bfs_header_check: %s (%d failure(s))\n",
+		failures == 0 ? "PASS" : "FAIL", failures);
+	return failures;
+}
+
+
 int
 main(int argc, char** argv)
 {
+	if (argc > 1 && !strcmp(argv[1], "-c"))
+		return check_header_sizes() == 0 ? 0 : 1;
+
 	char* program = argv[0];
 
 	while (*++argv) {

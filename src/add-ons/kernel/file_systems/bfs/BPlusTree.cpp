@@ -14,6 +14,8 @@
 
 #include <file_systems/QueryParserUtils.h>
 
+#include "bfs_node_size.h"
+
 #include "Debug.h"
 #include "Utility.h"
 
@@ -747,6 +749,17 @@ BPlusTree::SetTo(Inode* stream)
 		dump_bplustree_header(&fHeader);
 		dump_block((const char*)&fHeader, 128);
 #endif
+		RETURN_ERROR(fStatus = B_BAD_DATA);
+	}
+
+	// CachedNode hands out a node as a pointer into one cached block.
+#if !_BOOT_MODE
+	if (fHeader.NodeSize() > stream->GetVolume()->BlockSize()) {
+#else
+	if (fHeader.NodeSize() > stream->GetVolume().BlockSize()) {
+#endif
+		dprintf("B+tree node size %" B_PRIu32 " is larger than a block\n",
+			fHeader.NodeSize());
 		RETURN_ERROR(fStatus = B_BAD_DATA);
 	}
 
@@ -2940,6 +2953,10 @@ TreeIterator::Dump()
 bool
 bplustree_header::IsValid() const
 {
+	// A corrupt node size of 0 divided by zero in the kernel (Haiku #14180).
+	if (!bfs_valid_node_size(NodeSize()))
+		return false;
+
 	return Magic() == BPLUSTREE_MAGIC
 		&& (RootNode() % NodeSize()) == 0
 		&& IsValidLink(RootNode())
