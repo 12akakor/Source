@@ -287,6 +287,7 @@ AddFilesToPackage :
 	;
 AddFilesToPackage bin :
 	$(SYSTEM_BIN)
+	<bin>pipe_fd_table_full_test
 	consoled
 	;
 AddFilesToPackage apps

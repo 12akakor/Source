@@ -1,0 +1,6 @@
+# TEST (not for upstream): the pipe/FIFO test of PR 624 as a command
+SubDir HAIKU_TOP src bin pipetest ;
+
+Application <bin>pipe_fd_table_full_test :
+	pipe_fd_table_full_test.cpp
+	;
