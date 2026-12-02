@@ -697,6 +697,9 @@ synaptics_guest_detect_failed(ps2_dev *dev)
 	if (atomic_test_and_set(&sGuestReprobePending, 1, 0) != 0)
 		return;
 	int32 attempt = atomic_add(&sGuestDetectRetries, 1);
+	// test only: the bytes around the first and the last failure
+	if (attempt == 0 || attempt == 5)
+		ps2_trace_dump("guest detection failed");
 	if (attempt >= 6) {
 		atomic_add(&sGuestDetectRetries, -1);
 		atomic_set(&sGuestReprobePending, 0);
@@ -819,11 +822,11 @@ guest_wait_ack(uint8 cmd)
 			sGuestBounces++;
 			sGuestSelfTestTime = system_time();
 			guest_reply_pop(&reply, 100000);
-			TRACE("SYNAPTICS: guest bounced 0x%02x\n", cmd);
+			INFO("SYNAPTICS: test: guest bounced 0x%02x\n", cmd);
 			return B_IO_ERROR;
 		}
 		if (reply == PS2_REPLY_RESEND || reply == PS2_REPLY_ERROR) {
-			TRACE("SYNAPTICS: guest replied 0x%02x to 0x%02x\n", reply, cmd);
+			INFO("SYNAPTICS: test: guest replied 0x%02x to 0x%02x\n", reply, cmd);
 			return B_IO_ERROR;
 		}
 	}
