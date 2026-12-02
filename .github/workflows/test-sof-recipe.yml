@@ -1,0 +1,21 @@
+name: test-sof-recipe
+on:
+  push:
+    branches: [ test-sof-recipe ]
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake bison flex gperf \
+            help2man libtool libtool-bin texinfo libncurses-dev gawk \
+            unzip python3-dev libexpat1-dev wget git cmake ninja-build \
+            libssl-dev
+      - run: build/scripts/build_sof_baytrail_firmware "$RUNNER_TEMP/sof"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sof-byt-recipe
+          path: ${{ runner.temp }}/sof/sof-byt.ri
