@@ -1,0 +1,13 @@
+# TEST (not for upstream): input_server_robustness_test as a command
+SubDir HAIKU_TOP src bin inputtest ;
+
+UsePrivateHeaders input shared ;
+SubDirHdrs $(HAIKU_TOP) src add-ons input_server devices mouse ;
+SEARCH_SOURCE += [ FDirName $(HAIKU_TOP) src tests servers input robustness ] ;
+SEARCH_SOURCE += [ FDirName $(HAIKU_TOP) src add-ons input_server devices mouse ] ;
+
+Application <bin>input_server_robustness_test :
+	input_server_robustness_test.cpp
+	movement_maker.cpp
+	: be [ TargetLibsupc++ ]
+	;
