@@ -19,7 +19,6 @@
 
 #include "movement_maker.h"
 
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -124,15 +123,11 @@ MovementMaker::SetSpecs(const touchpad_specs& specs)
 
 	fSpecs = specs;
 
-	// A driver can report an empty area or one wider than 32767; both are
-	// divisors below, so keep them in range.
-	fAreaWidth = min_c(max_c((int32)fSpecs.areaEndX - fSpecs.areaStartX, 1),
-		INT16_MAX);
-	fAreaHeight = min_c(max_c((int32)fSpecs.areaEndY - fSpecs.areaStartY, 1),
-		INT16_MAX);
+	fAreaWidth = fSpecs.areaEndX - fSpecs.areaStartX;
+	fAreaHeight = fSpecs.areaEndY - fSpecs.areaStartY;
 
-	// calibrated on the synaptics touchpad; a wider pad would get speed 0
-	fSpeed = min_c(max_c(SYN_WIDTH / fAreaWidth, 1), INT8_MAX);
+	// calibrated on the synaptics touchpad
+	fSpeed = SYN_WIDTH / fAreaWidth;
 	fSmallMovement = 3 / fSpeed;
 }
 
