@@ -415,6 +415,17 @@ log_state(axp288_device* device)
 
 	device->lastChargerStatus = status[1];
 	read_registers(device, AXP288_CAPACITY, &device->lastCapacity, 1);
+
+	// TEST: dump the fuel gauge registers 0xb8 to 0xef, read only
+	for (uint8 base = 0xb8; base < 0xf0; base += 8) {
+		uint8 r[8];
+		if (read_registers(device, base, r, sizeof(r)) != B_OK) {
+			TRACE_ALWAYS("fg %#x: read failed\n", base);
+			continue;
+		}
+		TRACE_ALWAYS("fg %#x: %02x %02x %02x %02x %02x %02x %02x %02x\n",
+			base, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
+	}
 }
 
 
