@@ -36,6 +36,7 @@
 #include <Window.h>
 
 #include <ApplicationPrivate.h>
+#include <AppMisc.h>
 #include <AppServerLink.h>
 #include <ColorConversion.h>
 #include <DecorInfo.h>
@@ -1367,12 +1368,16 @@ ui_color(color_which which)
 
 
 rgb_color
-BPrivate::GetSystemColor(color_which colorConstant, bool darkVariant) {
-	if (darkVariant) {
-		return _kDefaultColorsDark[color_which_to_index(colorConstant)];
-	} else {
-		return _kDefaultColors[color_which_to_index(colorConstant)];
-	}
+BPrivate::GetSystemColor(color_which colorConstant, bool darkVariant)
+{
+	int32 index = color_which_to_index(colorConstant);
+	if (index < 0)
+		return B_TRANSPARENT_COLOR;
+
+	if (darkVariant)
+		return _kDefaultColorsDark[index];
+	else
+		return _kDefaultColors[index];
 }
 
 
@@ -1864,6 +1869,26 @@ get_window_order(int32 workspace, int32** _tokens, int32* _count)
 	link.Read(*_tokens, count * sizeof(int32));
 	*_count = count;
 	return B_OK;
+}
+
+
+status_t
+begin_window_drag(BWindow* window)
+{
+	if (window == NULL)
+		return B_BAD_VALUE;
+
+	BPrivate::AppServerLink link;
+
+	link.StartMessage(AS_BEGIN_WINDOW_DRAG);
+	link.Attach<int32>(_get_object_token_(window));
+
+	int32 code;
+	status_t status = link.FlushWithReply(code);
+	if (status != B_OK)
+		return status;
+
+	return code;
 }
 
 

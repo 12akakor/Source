@@ -669,6 +669,28 @@ Device::Control(uint32 op, void* buffer, size_t length)
 			TRACE(ERR, "B_MULTI_LIST_MIX_CONNECTIONS n/i\n");
 			return B_ERROR;
 
+		case B_MULTI_GET_BUFFER_FRAMES:
+		{
+			multi_buffer_frames query;
+			if (length < sizeof(query)
+				|| user_memcpy(&query, buffer, sizeof(query)) != B_OK)
+				return B_BAD_ADDRESS;
+			query.playback_frames = 0;
+			query.record_frames = 0;
+			for (int i = 0; i < fStreams.Count(); i++) {
+				uint32 frames = fStreams[i]->BufferFramesFor(
+					query.request_frames);
+				if (fStreams[i]->IsInput()) {
+					if (query.record_frames == 0)
+						query.record_frames = frames;
+				} else if (query.playback_frames == 0)
+					query.playback_frames = frames;
+			}
+			if (user_memcpy(buffer, &query, sizeof(query)) != B_OK)
+				return B_BAD_ADDRESS;
+			return B_OK;
+		}
+
 		case B_MULTI_GET_BUFFERS:
 			// Fill out the struct for the first time; doesn't start anything.
 		{
@@ -1006,7 +1028,7 @@ Device::_MultiGetDescription(multi_description* multiDescription)
 		USBTerminal.PushBack(fAudioControl.Find(fStreams[i]->TerminalLink()));
 
 		fAudioControl.GetChannelsDescription(Channels, &Description, USBTerminal,
-			fStreams[i]->IsInput());
+			fStreams[i]->IsInput(), fStreams[i]->ChannelCount());
 		fStreams[i]->GetFormatsAndRates(&Description);
 	}
 
@@ -1040,7 +1062,14 @@ Device::_MultiGetDescription(multi_description* multiDescription)
 					Description.input_rates, Description.output_rates);
 			}
 			Description.input_rates = common;
-			Description.output_rates = common;
+			// B_SR_SAME_AS_INPUT: the hmulti add-on then offers ONE "Input &
+			// Output" rate and sets both halves to it (MultiAudioNode.cpp; the
+			// stock ice1712 driver does the same). Without it the add-on keeps
+			// two rates, and a mismatch is still one click away: seen on the
+			// RMX2 2026-11-05, "Rate mismatch on shared clock 41: in 44100 /
+			// out 96000". The two SET_GLOBAL_FORMAT calls of a change (output,
+			// then input) are mismatched in between; the second one settles it.
+			Description.output_rates = common | B_SR_SAME_AS_INPUT;
 		} else {
 			// No rate both can do. Leave the lists alone rather than
 			// advertising nothing at all -- a device like that is already
@@ -1050,6 +1079,15 @@ Device::_MultiGetDescription(multi_description* multiDescription)
 				"%#010x); leaving both lists as they are.\n",
 				Description.input_rates, Description.output_rates);
 		}
+	} else if (Description.input_rates != 0
+			&& Description.input_rates == Description.output_rates
+			&& (Description.input_rates & (Description.input_rates - 1)) == 0) {
+		// One rate, the same both ways (UAC1 has no clock descriptors, so
+		// _SharedClockId() cannot tell): whatever the clocks, both halves can
+		// only ever run at that rate, so one "Input & Output" control is
+		// exact and there is nothing to mismatch. The DDJ-SR (24-bit) and the
+		// Hercules RMX (16-bit) are 44.1 kHz only in both directions.
+		Description.output_rates |= B_SR_SAME_AS_INPUT;
 	}
 
 	// Description.request_channel_count = channels + bus_channels;
