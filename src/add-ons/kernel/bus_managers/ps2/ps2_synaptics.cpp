@@ -659,6 +659,32 @@ guest_reprobe_thread(void *data)
 }
 
 
+static void
+request_resync(ps2_dev *pad)
+{
+	if ((atomic_get(&pad->flags) & PS2_FLAG_OPEN) != 0 && pad->cookie != NULL
+		&& atomic_test_and_set(
+			&((synaptics_cookie*)pad->cookie)->resync_pending, 1, 0) == 0) {
+		ps2_service_notify_synaptics_resync(pad);
+	}
+}
+
+
+static int32
+guest_mode_check_thread(void *data)
+{
+	// The pad can lose its mode shortly after the guest is enabled; it then
+	// forwards nothing from the TrackPoint until the pad itself is touched.
+	// Set the mode again twice (the restore is rate-limited to 3 s).
+	ps2_dev *pad = (ps2_dev*)data;
+	snooze(1000000);
+	request_resync(pad);
+	snooze(4000000);
+	request_resync(pad);
+	return 0;
+}
+
+
 void
 synaptics_guest_detect_failed(ps2_dev *dev)
 {
@@ -680,12 +706,7 @@ synaptics_guest_detect_failed(ps2_dev *dev)
 	// synaptics_resync()); it then no longer forwards guest bytes, and only
 	// touching the pad would bring the mode back. Restore it before the
 	// re-probe.
-	ps2_dev *pad = dev->parent_dev;
-	if ((atomic_get(&pad->flags) & PS2_FLAG_OPEN) != 0 && pad->cookie != NULL
-		&& atomic_test_and_set(
-			&((synaptics_cookie*)pad->cookie)->resync_pending, 1, 0) == 0) {
-		ps2_service_notify_synaptics_resync(pad);
-	}
+	request_resync(dev->parent_dev);
 
 	sGuestReprobeDelay = min_c(5000000LL << attempt, 30000000LL);
 	INFO("SYNAPTICS: guest detection failed, re-probe %" B_PRId32 " in %"
@@ -900,6 +921,16 @@ passthrough_command(ps2_dev *dev, uint8 cmd, const uint8 *out, int outCount,
 		// The guest works: a later bad window (after a resume, say) gets
 		// its full set of re-probes again.
 		atomic_set(&sGuestDetectRetries, 0);
+
+		// Once per boot: the enable from the restore itself must not
+		// start another check.
+		static int32 sModeCheckStarted;
+		if (atomic_test_and_set(&sModeCheckStarted, 1, 0) == 0) {
+			thread_id thread = spawn_kernel_thread(guest_mode_check_thread,
+				"ps2 pad mode check", B_LOW_PRIORITY, dev->parent_dev);
+			if (thread >= 0)
+				resume_thread(thread);
+		}
 	}
 
 	mutex_unlock(&sGuestCommandLock);
@@ -1209,6 +1240,12 @@ synaptics_resync(ps2_dev *dev)
 	ps2_dev_command_timeout(dev, PS2_CMD_DISABLE, NULL, 0, NULL, 0, 150000);
 	snooze(30000);
 	cookie->packet_index = 0;
+
+	uint8 val[3];
+	if (get_information_query(dev, 0, kReadModes, val) == B_OK) {
+		INFO("SYNAPTICS: pad mode was 0x%02x, setting 0x%02x\n", val[2],
+			cookie->mode);
+	}
 
 	status_t status = set_touchpad_mode(dev, cookie->mode);
 	mutex_unlock(&sGuestCommandLock);
