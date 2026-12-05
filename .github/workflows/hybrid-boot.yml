@@ -110,6 +110,21 @@ jobs:
           HAIKU_REVISION = "${REV}" ;
           RENKUOS_BUILD = "${BUILD}" ;
           EOF
+          # Test only: Intel Bluetooth firmware for h2generic (8260: ibt-11-5,
+          # 8265: ibt-12-16), from linux-firmware.
+          mkdir -p .github/fw
+          for f in ibt-11-5.sfi ibt-11-5.ddc ibt-12-16.sfi ibt-12-16.ddc; do
+            curl -fsSL --retry 5 -o ".github/fw/${f}" \
+              "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/intel/${f}"
+          done
+          ls -l .github/fw
+          cat >> build/jam/UserBuildConfig <<'EOF'
+          local btfw = <x270-fw>ibt-11-5.sfi <x270-fw>ibt-11-5.ddc
+            <x270-fw>ibt-12-16.sfi <x270-fw>ibt-12-16.ddc ;
+          SEARCH on $(btfw) = /src/.github/fw ;
+          AddFilesToHaikuImage system non-packaged data firmware h2generic
+            : $(btfw) ;
+          EOF
           echo "HAIKU_REVISION=${REV}" >> "$GITHUB_ENV"
           echo "HAIKU_IMAGE_LABEL=RenkuOS" >> "$GITHUB_ENV"
           echo "RENKUOS_BUILD=${BUILD}" >> "$GITHUB_ENV"
