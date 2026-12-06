@@ -552,6 +552,16 @@ vlv_configure_pipe_from_vbt()
 		"v_total %d)\n", __func__, panelTiming.h_display,
 		panelTiming.v_display, panelTiming.h_total, panelTiming.v_total);
 
+	// The firmware only sets up what it uses: after a warm reboot, the panel
+	// fitter may still scale pipe A for a monitor that ran on it before.
+	uint32 fitter = read32(INTEL_PANEL_FIT_CONTROL);
+	ERROR("%s: panel fitter 0x%08" B_PRIx32 ", ratios 0x%08" B_PRIx32
+		", pipe A source 0x%08" B_PRIx32 "\n", __func__, fitter,
+		read32(INTEL_PANEL_FIT_RATIOS), read32(INTEL_DISPLAY_A_PIPE_SIZE));
+	// TODO: turning the fitter off here, on the running pipe, kept the
+	// picture from ever changing again (2026-12-06); find out first what
+	// the firmware leaves after a warm reboot.
+
 	// INTEL_PORT_A: VLV's single internal DSI panel is wired as the first/
 	// primary port. ConfigureTimings()'s only use of portIndex is an
 	// SNB/IVB-specific early-return check that does not apply to VLV/CHV.
