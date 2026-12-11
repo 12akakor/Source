@@ -205,7 +205,7 @@ jobs:
       - name: Install QEMU and 32-bit OVMF
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 ovmf-ia32 mtools
+          sudo apt-get install -y -qq qemu-system-x86 ovmf-ia32 mtools dosfstools
           qemu-system-x86_64 --version | head -1
           dpkg -L ovmf-ia32 | tee ovmf-files.txt
 
@@ -291,7 +291,11 @@ jobs:
           SYS_SECT=$(( ($(stat -c %s "${SYS}") + 511) / 512 ))
           START1=${ALIGN}
           START2=$(( (START1 + ESP_SECT + ALIGN - 1) / ALIGN * ALIGN ))
-          TOTAL=$(( START2 + SYS_SECT + ALIGN ))
+          # Test only: a FAT32 partition named TRANSFER for moving files
+          # between the tablet and another computer.
+          XFER_SECT=$(( 512 * 2048 ))   # 512 MiB
+          START3=$(( (START2 + SYS_SECT + ALIGN - 1) / ALIGN * ALIGN ))
+          TOTAL=$(( START3 + XFER_SECT + ALIGN ))
 
           mkdir -p usb
           truncate -s $(( TOTAL * 512 )) usb/hybrid-usb.img
@@ -299,7 +303,10 @@ jobs:
           label: dos
           start=${START1}, size=${ESP_SECT}, type=ef, bootable
           start=${START2}, size=${SYS_SECT}, type=eb
+          start=${START3}, size=${XFER_SECT}, type=c
           EOF
+          mkfs.fat -F 32 -n TRANSFER --offset ${START3} usb/hybrid-usb.img \
+            $(( XFER_SECT / 2 ))
           dd if="${ESP}" of=usb/hybrid-usb.img bs=512 seek=${START1} conv=notrunc status=none
           dd if="${SYS}" of=usb/hybrid-usb.img bs=512 seek=${START2} conv=notrunc status=none
 
