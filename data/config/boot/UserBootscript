@@ -22,3 +22,8 @@ done
 # To launch certain applications at boot-up, put links to those applications in
 # the above boot launch directory.
 
+
+# test images only: run the SquashFS test once the desktop is up; the
+# result goes to /boot/home/tests/squashfs/result.txt and the syslog
+(sleep 20; bash /boot/home/tests/squashfs/test-squashfs.sh 2>&1 \
+	| tee /boot/home/tests/squashfs/result.txt > /dev/dprintf) &
