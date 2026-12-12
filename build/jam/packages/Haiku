@@ -137,6 +137,9 @@ if $(TARGET_ARCH) = x86 || $(TARGET_ARCH) = x86_64 {
 AddNewDriversToPackage :
 	wmi@x86,x86_64
 	;
+AddNewDriversToPackage bluetooth h5 :
+	h5rtl@x86,x86_64
+	;
 AddNewDriversToPackage disk :
 	nvme_disk
 	usb_disk

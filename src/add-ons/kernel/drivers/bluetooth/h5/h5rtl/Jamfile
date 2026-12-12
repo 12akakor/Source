@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+
+SubDir HAIKU_TOP src add-ons kernel drivers bluetooth h5 h5rtl ;
+
+UsePrivateHeaders drivers ;
+UsePrivateKernelHeaders ;
+SubDirHdrs [ FDirName $(HAIKU_TOP) src add-ons kernel bus_managers acpi acpica include ] ;
+SubDirHdrs [ FDirName $(HAIKU_TOP) src add-ons kernel bus_managers acpi acpica include platform ] ;
+
+KernelAddon h5rtl :
+	h5rtl.cpp
+;
