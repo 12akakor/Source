@@ -107,12 +107,24 @@ jobs:
           BUILD="hybrid$(printf '%05d' "${{ github.run_number }}")"
           cat > build/jam/UserBuildConfig <<EOF
           HAIKU_IMAGE_LABEL = "RenkuOS" ;
+          HAIKU_IMAGE_SIZE = 1500 ;
           HAIKU_REVISION = "${REV}" ;
           RENKUOS_BUILD = "${BUILD}" ;
           EOF
           echo "HAIKU_REVISION=${REV}" >> "$GITHUB_ENV"
           echo "HAIKU_IMAGE_LABEL=RenkuOS" >> "$GITHUB_ENV"
           echo "RENKUOS_BUILD=${BUILD}" >> "$GITHUB_ENV"
+
+      - name: Make the exFAT test images and run the host test
+        run: |
+          sudo apt-get install -y -qq exfatprogs
+          # the runner's kernel may keep exfat in linux-modules-extra
+          if ! grep -qw exfat /proc/filesystems && ! sudo modprobe exfat; then
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            sudo modprobe exfat
+          fi
+          bash .github/x270/exfat/make-test-images.sh
+          bash .github/x270/exfat/host-test.sh
 
       - name: Configure and build
         env:
@@ -147,12 +159,31 @@ jobs:
               if [ "${ARCH}" = x86_64 ]; then
                 # the native 64-bit EFI loader, for firmware that only runs 64-bit images
                 jam -q -j"$(nproc)" haiku_loader.efi
+                # test images only: the exFAT host shell builds and writes
+                jam -q -j"$(nproc)" "<build>exfat_shell"
+                shell=$(find . -type f -name exfat_shell -perm -u+x | head -n 1)
+                gzip -dc ../.github/x270/exfat/out/read.img.gz > ../exfat-shell.img
+                printf "%s\n" "ls /myfs" "mkdir /myfs/from-shell" \
+                  "cp :../.github/x270/exfat/test-exfat.sh /myfs/from-shell/copy" \
+                  "ls /myfs/from-shell" "sync" \
+                  | "${shell}" ../exfat-shell.img | tee ../exfat-shell.log
               fi
             '
 
       - name: Restore ownership
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" . || true
+
+      # test images only: what exfat_shell wrote must be valid exFAT
+      - name: Check the image written by exfat_shell
+        if: matrix.arch == 'x86_64'
+        run: |
+          fsck.exfat -n exfat-shell.img
+          mkdir -p shell-mnt
+          sudo mount -o loop,ro exfat-shell.img shell-mnt
+          cmp shell-mnt/from-shell/copy .github/x270/exfat/test-exfat.sh
+          echo "OK exfat_shell: the copied file reads back identical under Linux"
+          sudo umount shell-mnt
 
       - name: Collect output
         run: |
@@ -195,7 +226,7 @@ jobs:
     name: boot 32-bit EFI, 64-bit kernel
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 65
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -404,6 +435,100 @@ jobs:
           path: screens/
           if-no-files-found: ignore
 
+      # Test images only: boot the USB image to the desktop, where the
+      # UserBootscript runs /boot/home/tests/exfat/test-exfat.sh and writes
+      # its output to the syslog (and so to the serial port). A second,
+      # empty exFAT disk (label RKEXFATCI) is attached; the test writes and
+      # stresses it, and this step checks it afterwards with fsck.exfat and
+      # the MANIFEST the test left on it.
+      - name: exFAT test in the running system
+        timeout-minutes: 30
+        run: |
+          set -uo pipefail
+          sudo apt-get install -y -qq ovmf socat exfatprogs
+          if ! grep -qw exfat /proc/filesystems && ! sudo modprobe exfat; then
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            sudo modprobe exfat
+          fi
+          truncate -s 256M ci-disk.img
+          mkfs.exfat -q -c 32K -L RKEXFATCI ci-disk.img
+          ACCEL=tcg
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm && ACCEL=kvm
+          fi
+          echo "accelerator: ${ACCEL}"
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd vars64.fd
+          : > serial-exfat.log
+          qemu-system-x86_64 -machine q35 -cpu max -smp 2 -m 2048 \
+            -accel ${ACCEL} \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file=vars64.fd \
+            -drive file=usb/hybrid-usb.img,format=raw,if=ide,snapshot=on \
+            -drive file=ci-disk.img,format=raw,if=ide \
+            -display none -serial file:serial-exfat.log \
+            -monitor unix:mon.sock,server,nowait -no-reboot &
+          QEMU=$!
+          trap "kill ${QEMU} 2>/dev/null || true" EXIT
+
+          done_re='ALL TESTS PASSED|SOME TESTS FAILED|Kernel Debugging Land|^PANIC:'
+          elapsed=0
+          while ! grep -qE "${done_re}" serial-exfat.log; do
+            if ! kill -0 "${QEMU}" 2>/dev/null; then
+              echo "::error::QEMU exited after ${elapsed}s"; break
+            fi
+            # Enter picks "Try it out" in the first boot prompt; it does
+            # nothing on the desktop
+            if grep -q "app_server" serial-exfat.log; then
+              echo "sendkey ret" | socat - UNIX-CONNECT:mon.sock >/dev/null || true
+            fi
+            sleep 20
+            elapsed=$(( elapsed + 20 ))
+          done
+          sleep 5
+          kill "${QEMU}" 2>/dev/null; wait "${QEMU}" 2>/dev/null
+
+          result=0
+          grep -E '^(OK|FAIL)|TESTS|^exfat|stress w|differs|could not' \
+            serial-exfat.log | tee exfat-result.txt
+          grep -q 'ALL TESTS PASSED' serial-exfat.log || result=1
+
+          echo "== the CI disk after the run"
+          if grep -q 'exfat: ci disk unmounted' serial-exfat.log; then
+            fsck.exfat -n ci-disk.img | tee -a exfat-result.txt || result=1
+            mkdir -p ci-mnt
+            sudo mount -o loop,ro ci-disk.img ci-mnt
+            (cd ci-mnt && sha256sum --quiet -c MANIFEST \
+              && echo "OK CI disk contents match the MANIFEST under Linux") \
+              | tee -a exfat-result.txt || result=1
+            echo "files on the CI disk: $(sudo find ci-mnt -type f | wc -l)" \
+              | tee -a exfat-result.txt
+            sudo umount ci-mnt
+          else
+            echo "FAIL the test did not unmount the CI disk" | tee -a exfat-result.txt
+            result=1
+          fi
+          {
+            echo "### exFAT test (after ${elapsed}s, ${ACCEL})"
+            echo '```'
+            cat exfat-result.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ $result != 0 ]; then
+            echo "::error::exFAT test failed"; tail -80 serial-exfat.log; exit 1
+          fi
+
+      - name: Keep the exFAT CI disk for analysis
+        if: failure()
+        run: gzip -c ci-disk.img > ci-disk.img.gz || true
+
+      - name: Upload the exFAT CI disk
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exfat-ci-disk
+          path: ci-disk.img.gz
+          if-no-files-found: ignore
+
       - name: Name the USB image
         if: always()
         run: |
@@ -453,5 +578,6 @@ jobs:
           path: |
             serial.log
             serial-combined.log
+            serial-exfat.log
             ovmf-files.txt
           retention-days: 14
