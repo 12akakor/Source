@@ -32,6 +32,12 @@ target desktop {
 		no_safemode
 	}
 
+	# turns the picture of a tablet the way it is held; quits at once
+	# without an accelerometer behind the screen
+	job x-vnd.RenkuOS-auto_rotate {
+		launch /system/servers/auto_rotate
+	}
+
 	job user-bootscript {
 		launch /bin/sh ~/config/settings/boot/UserBootscript
 	}

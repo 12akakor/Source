@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+
+SubDir HAIKU_TOP src servers auto_rotate ;
+
+UsePrivateHeaders drivers interface ;
+
+AddResources auto_rotate : auto_rotate.rdef ;
+
+Application auto_rotate :
+	AutoRotate.cpp
+	;
+
+LinkAgainst auto_rotate : be [ TargetLibstdc++ ] ;

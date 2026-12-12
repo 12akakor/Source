@@ -224,6 +224,7 @@ rule HaikuImageGetPrivateSystemLibs
 
 SYSTEM_SERVERS = [ FFilterByBuildFeatures
 	app_server
+	auto_rotate
 	debug_server
 	dns_resolver_server
 	input_server
