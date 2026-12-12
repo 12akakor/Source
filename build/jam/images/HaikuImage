@@ -59,5 +59,13 @@ SEARCH on <x270-settings>rmi4_smbus = [ FDirName $(HAIKU_TOP) .github x270 ] ;
 AddFilesToHaikuImage home config settings kernel drivers
 	: <x270-settings>rmi4_smbus : rmi4_smbus ;
 
+# test: SquashFS test images, see .github/x270/squashfs
+local squashfsTestFiles = gzip.sqfs xz.sqfs zstd.sqfs xz-bcj-4k.sqfs
+	gzip-1m-noexport.sqfs lz4.sqfs corrupt.sqfs test-squashfs.sh ;
+SEARCH on <squashfs-test>$(squashfsTestFiles)
+	= [ FDirName $(HAIKU_TOP) .github x270 squashfs out ] ;
+AddFilesToHaikuImage home tests squashfs
+	: <squashfs-test>$(squashfsTestFiles) ;
+
 # import what is shared by all images
 include [ FDirName $(HAIKU_BUILD_RULES_DIR) images definitions common-tail ] ;

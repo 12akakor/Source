@@ -114,6 +114,11 @@ jobs:
           echo "HAIKU_IMAGE_LABEL=RenkuOS" >> "$GITHUB_ENV"
           echo "RENKUOS_BUILD=${BUILD}" >> "$GITHUB_ENV"
 
+      - name: Make the SquashFS test images
+        run: |
+          sudo apt-get install -y -qq squashfs-tools
+          bash .github/x270/squashfs/make-test-images.sh
+
       - name: Configure and build
         env:
           IMAGE: ${{ steps.img.outputs.image }}
