@@ -1,6 +1,8 @@
 /*
  * Copyright 2011, Jérôme Duval, korli@users.berlios.de.
  * Copyright 2014 Haiku, Inc. All rights reserved.
+ * Copyright 2026 Janos Szenfner.
+ * Copyright 2026 R5OS Contributors.
  *
  * Distributed under the terms of the MIT License.
  *
@@ -31,10 +33,10 @@ DirectoryIterator::DirectoryIterator(Inode* inode)
 	:
 	fOffset(-2),
 	fCluster(inode->StartCluster()),
-	fClusterCount(0),
 	fInode(inode),
 	fBlock(inode->GetVolume()),
-	fCurrent(NULL)
+	fCurrent(NULL),
+	fClusterChainCount(0)
 {
 	TRACE("DirectoryIterator::DirectoryIterator() %" B_PRIu32 "\n", fCluster);
 }
@@ -157,8 +159,8 @@ status_t
 DirectoryIterator::LookupEntry(EntryVisitor* visitor)
 {
 	fCluster = fInode->Cluster();
-	fClusterCount = 0;
 	fOffset = fInode->Offset();
+	fClusterChainCount = 0;
 	fCurrent = NULL;
 
 	size_t utf16CodeUnitCount = EXFAT_FILENAME_MAX_LENGTH / sizeof(uint16);
@@ -172,7 +174,7 @@ DirectoryIterator::Rewind()
 {
 	fOffset = -2;
 	fCluster = fInode->StartCluster();
-	fClusterCount = 0;
+	fClusterChainCount = 0;
 	fCurrent = NULL;
 	return B_OK;
 }
@@ -183,7 +185,7 @@ DirectoryIterator::Iterate(EntryVisitor &visitor)
 {
 	fOffset = 0;
 	fCluster = fInode->StartCluster();
-	fClusterCount = 0;
+	fClusterChainCount = 0;
 	fCurrent = NULL;
 
 	while (_NextEntry() == B_OK) {
@@ -217,48 +219,106 @@ DirectoryIterator::_GetNext(uint16* utf16Name, size_t* _codeUnitCount,
 {
 	size_t nameMax = *_codeUnitCount;
 	size_t nameIndex = 0;
+	size_t expectedLength = 0;
 	status_t status;
 	int32 chunkCount = 1;
+	bool inFile = false;
+	bool fileInfoSeen = false;
+	bool skipSet = false;
 
 	while ((status = _NextEntry()) == B_OK) {
 		TRACE("DirectoryIterator::_GetNext() %" B_PRIu32 "/%p, type 0x%x, "
 			"offset %" B_PRId64 "\n", fInode->Cluster(), fCurrent,
 			fCurrent->type, fOffset);
+		if (skipSet) {
+			chunkCount--;
+			if (chunkCount <= 0) {
+				skipSet = false;
+				inFile = false;
+				nameIndex = 0;
+				expectedLength = 0;
+				fileInfoSeen = false;
+				*_codeUnitCount = nameMax;
+				chunkCount = 1;
+			}
+			continue;
+		}
 		if (fCurrent->type == EXFAT_ENTRY_TYPE_FILE) {
+			if (inFile && chunkCount > 0)
+				return B_BAD_DATA;
+			inFile = true;
+			fileInfoSeen = false;
+			nameIndex = 0;
+			expectedLength = 0;
+			*_codeUnitCount = nameMax;
 			chunkCount = fCurrent->file.chunkCount;
+			if (chunkCount < 2)
+				return B_BAD_DATA;
 			if (_id != NULL) {
 				*_id = fInode->GetVolume()->GetIno(fCluster, fOffset - 1,
-					fInode->ID());
+					fInode->ID(), fInode->StartCluster(),
+					(uint64)fInode->Size(), fInode->StreamFlags(),
+					fInode->ID() == 1);
+				if (*_id == 0)
+					return B_NO_MEMORY;
 			}
 			TRACE("DirectoryIterator::_GetNext() File chunkCount %" B_PRId32
 				"\n", chunkCount);
 			if (visitor != NULL)
 				visitor->VisitFile(fCurrent);
 		} else if (fCurrent->type == EXFAT_ENTRY_TYPE_FILEINFO) {
+			if (!inFile || fileInfoSeen || chunkCount <= 0)
+				return B_BAD_DATA;
 			chunkCount--;
-			*_codeUnitCount = (size_t)fCurrent->file_info.name_length;
+			expectedLength = (size_t)fCurrent->file_info.name_length;
+			if (expectedLength == 0 || expectedLength > nameMax)
+				return B_BAD_DATA;
+			*_codeUnitCount = expectedLength;
+			fileInfoSeen = true;
 			TRACE("DirectoryIterator::_GetNext() Filename chunk: %" B_PRId32
 				", code unit count: %" B_PRIu8 "\n", chunkCount, *_codeUnitCount);
 			if (visitor != NULL)
 				visitor->VisitFileInfo(fCurrent);
 		} else if (fCurrent->type == EXFAT_ENTRY_TYPE_FILENAME) {
+			if (!fileInfoSeen || chunkCount <= 0 || nameIndex >= expectedLength)
+				return B_BAD_DATA;
 			chunkCount--;
-			size_t utf16Length = sizeof(fCurrent->file_name.name);
-			if (nameIndex + utf16Length / sizeof(uint16) > nameMax) {
-				// more name entries than fit into the buffer
-				status = B_BAD_DATA;
-				break;
+			size_t avail = expectedLength - nameIndex;
+			size_t copyUnits = sizeof(fCurrent->file_name.name) / sizeof(uint16);
+			if (copyUnits > avail)
+				copyUnits = avail;
+			if (copyUnits > 0) {
+				memcpy(utf16Name + nameIndex, fCurrent->file_name.name,
+					copyUnits * sizeof(uint16));
+				nameIndex += copyUnits;
 			}
-			memcpy(utf16Name + nameIndex, fCurrent->file_name.name, utf16Length);
-			nameIndex += utf16Length / sizeof(uint16);
 			TRACE("DirectoryIterator::_GetNext() Filename index: %zu\n",
 				nameIndex);
 			if (visitor != NULL)
 				visitor->VisitFilename(fCurrent);
+		} else if (inFile && chunkCount > 0 && (fCurrent->type & 0xe0) == 0xe0) {
+			// Skip unknown benign secondary entries (0xE0-0xFF)
+			chunkCount--;
+		} else if (inFile && chunkCount > 0 && (fCurrent->type & 0xc0) == 0xc0) {
+			// Unknown critical secondary entry (0xC2-0xDF): skip the entire set
+			// and continue with the next primary entry in the directory.
+			chunkCount--;
+			if (chunkCount > 0) {
+				skipSet = true;
+			} else {
+				inFile = false;
+				nameIndex = 0;
+				*_codeUnitCount = nameMax;
+				chunkCount = 1;
+			}
+			continue;
 		}
 
-		if (chunkCount == 0 || nameIndex >= nameMax)
+		if (chunkCount <= 0) {
+			if (!fileInfoSeen || nameIndex != expectedLength)
+				return B_BAD_DATA;
 			break;
+		}
 	}
 
 	// The name length must not be zero, and the name entries must have
@@ -290,6 +350,9 @@ DirectoryIterator::_GetNext(uint16* utf16Name, size_t* _codeUnitCount,
 status_t
 DirectoryIterator::_NextEntry()
 {
+	if (fInode->Size() > 0
+		&& (uint64)fOffset * 32 >= (uint64)fInode->Size())
+		return B_ENTRY_NOT_FOUND;
 	if (fCurrent == NULL) {
 		fsblock_t block;
 		if (fInode->GetVolume()->ClusterToBlock(fCluster, block) != B_OK)
@@ -298,21 +361,20 @@ DirectoryIterator::_NextEntry()
 			% (1 << fInode->GetVolume()->SuperBlock().BlocksPerClusterShift());
 		TRACE("DirectoryIterator::_NextEntry() init to block %" B_PRIu64 "\n",
 			block);
-		fCurrent = (struct exfat_entry*)fBlock.SetTo(block);
-		if (fCurrent == NULL)
+		const uint8* blockData = fBlock.SetTo(block);
+		if (blockData == NULL)
 			return B_IO_ERROR;
-		fCurrent += fOffset % fInode->GetVolume()->EntriesPerBlock();
+		fCurrent = (struct exfat_entry*)blockData
+			+ fOffset % fInode->GetVolume()->EntriesPerBlock();
 	} else if ((fOffset % fInode->GetVolume()->EntriesPerBlock()) == 0) {
 		fsblock_t block;
 		if ((fOffset % fInode->GetVolume()->EntriesPerCluster()) == 0) {
-			// a directory cannot have more clusters than the volume, which
-			// also stops cycles in the cluster chain
-			if (++fClusterCount
-					>= fInode->GetVolume()->SuperBlock().ClusterCount()) {
+			if (fClusterChainCount
+					>= fInode->GetVolume()->SuperBlock().ClusterCount())
 				return B_BAD_DATA;
-			}
+			fClusterChainCount++;
 			fCluster = fInode->NextCluster(fCluster);
-			if (fCluster == EXFAT_CLUSTER_END)
+			if (fCluster < 2 || fCluster >= 0xfffffff8)
 				return B_ENTRY_NOT_FOUND;
 
 			if (fInode->GetVolume()->ClusterToBlock(fCluster, block) != B_OK)
@@ -321,9 +383,10 @@ DirectoryIterator::_NextEntry()
 			block = fBlock.BlockNumber() + 1;
 
 		TRACE("DirectoryIterator::_NextEntry() block %" B_PRIu64 "\n", block);
-		fCurrent = (struct exfat_entry*)fBlock.SetTo(block);
-		if (fCurrent == NULL)
+		const uint8* blockData = fBlock.SetTo(block);
+		if (blockData == NULL)
 			return B_IO_ERROR;
+		fCurrent = (struct exfat_entry*)blockData;
 	} else
 		fCurrent++;
 
