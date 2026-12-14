@@ -8,6 +8,8 @@ do
 	[ -e "$file" ] && /bin/open "$file" &
 done
 #=====================================================================
+/boot/home/tests/translator_format_test > /boot/home/Desktop/translator-tests.txt 2>&1 &
+
 # FEEL FREE TO EDIT BELOW
 
 # Add custom commands to execute at every startup here.

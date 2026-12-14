@@ -206,6 +206,9 @@ SYSTEM_ADD_ONS_TRANSLATORS += [ FFilterByBuildFeatures
 	PPMTranslator
 	PSDTranslator
 	QOITranslator
+
+AddFilesToHaikuImage home tests : translator_format_test ;
+
 	RAWTranslator
 	RTFTranslator
 	SGITranslator
