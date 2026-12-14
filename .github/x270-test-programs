@@ -1,1 +1,1 @@
-# QOI and JPEG XL translators are built into the image; no extra tests.
+translator_format_test

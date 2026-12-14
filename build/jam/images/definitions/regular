@@ -215,8 +215,6 @@ SYSTEM_ADD_ONS_TRANSLATORS += [ FFilterByBuildFeatures
 	WonderBrushTranslator
 ] ;
 
-AddFilesToHaikuImage home tests : translator_format_test ;
-
 SYSTEM_ADD_ONS_MEDIA += [ FFilterByBuildFeatures
 	cortex_audioadapter.media_addon
 	cortex_flanger.media_addon
