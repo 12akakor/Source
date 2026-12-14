@@ -535,14 +535,14 @@ if [ IsPackageAvailable libwebp_devel ] {
 
 
 # libjxl
-if [ IsPackageAvailable libjxl_devel ] {
+# The headers are kept in the tree (BSD-3-Clause); the library comes from the
+# libjxl runtime package that is already in HaikuPorts.
+if [ IsPackageAvailable libjxl ] {
 	ExtractBuildFeatureArchives libjxl :
 		file: base libjxl
 			runtime: lib
-		file: devel libjxl_devel
-			depends: base
-			library: $(developLibDir)/libjxl.so
-			headers: $(developHeadersDir) $(developHeadersDir)/jxl
+			library: lib/libjxl.so.0.6.1
+			headers: $(HAIKU_TOP)/headers/private/third_party/jxl
 		;
 	EnableBuildFeatures libjxl ;
 } else {

@@ -237,7 +237,6 @@ RemotePackageRepository HaikuPorts
 	libjpeg_turbo_x86-3.1.4.1-1
 	libjpeg_turbo_x86_devel-3.1.4.1-1
 	libjxl_x86-0.6.1-4
-	libjxl_x86_devel-0.6.1-4
 	libmodplug_x86-0.8.9.0-2
 	libogg_x86-1.3.6-2
 	libogg_x86_devel-1.3.6-2
@@ -394,7 +393,6 @@ RemotePackageRepository HaikuPorts
 	libidn2
 	libjpeg_turbo
 	libjxl_x86
-	libjxl_x86_devel
 	libmodplug
 	libogg
 	libogg_x86
