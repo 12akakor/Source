@@ -145,6 +145,12 @@ jobs:
         run: |
           set -euo pipefail
           BUILD="${BUILD_PREFIX}$(printf '%05d' "${{ github.run_number }}")"
+          # A fork has no upstream hrev tags; fetch them for the revision string.
+          if ! git describe --tags --match='hrev*' >/dev/null 2>&1; then
+            git fetch --quiet --no-recurse-submodules \
+              https://github.com/RenkuOS/Source.git \
+              'refs/tags/hrev*:refs/tags/hrev*'
+          fi
           # Mirror determine_haiku_revision: strip the -g<sha> suffix and turn
           # remaining hyphens into plus signs. HaikuPorts packages require
           # haiku >= r1~beta6_hrev59866_5-1 and that version is built from this
