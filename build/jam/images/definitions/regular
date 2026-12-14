@@ -206,9 +206,6 @@ SYSTEM_ADD_ONS_TRANSLATORS += [ FFilterByBuildFeatures
 	PPMTranslator
 	PSDTranslator
 	QOITranslator
-
-AddFilesToHaikuImage home tests : translator_format_test ;
-
 	RAWTranslator
 	RTFTranslator
 	SGITranslator
@@ -217,6 +214,8 @@ AddFilesToHaikuImage home tests : translator_format_test ;
 	WebPTranslator@libwebp
 	WonderBrushTranslator
 ] ;
+
+AddFilesToHaikuImage home tests : translator_format_test ;
 
 SYSTEM_ADD_ONS_MEDIA += [ FFilterByBuildFeatures
 	cortex_audioadapter.media_addon
