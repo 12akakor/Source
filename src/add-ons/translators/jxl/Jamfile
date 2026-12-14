@@ -1,0 +1,33 @@
+SubDir HAIKU_TOP src add-ons translators jxl ;
+
+SubDirHdrs [ FDirName $(SUBDIR) $(DOTDOT) shared ] ;
+
+AddResources JXLTranslator : JXLTranslator.rdef ;
+
+local architectureObject ;
+for architectureObject in [ MultiArchSubDirSetup ] {
+	on $(architectureObject) {
+		UseBuildFeatureHeaders libjxl ;
+
+		Translator [ MultiArchDefaultGristFiles JXLTranslator ] :
+			JXLMain.cpp
+			JXLTranslator.cpp
+			ConfigView.cpp
+			: be translation [ MultiArchDefaultGristFiles libtranslatorsutils.a ]
+				[ BuildFeatureAttribute libjxl : library ]
+				[ TargetLibstdc++ ] localestub
+			: true
+		;
+
+		Includes [ FGristFiles JXLTranslator.cpp ]
+			: [ BuildFeatureAttribute libjxl : headers ] ;
+	}
+}
+
+DoCatalogs JXLTranslator :
+	x-vnd.Haiku-JXLTranslator
+	:
+	JXLMain.cpp
+	ConfigView.cpp
+	JXLTranslator.cpp
+;

@@ -1,5 +1,1 @@
-# One image with all four r5os fixes and their tests.
-bfs_node_size_test
-touchpad_speed_test
-tracker_update_lock_test
-malloc_mutex_test
+# QOI and JPEG XL translators are built into the image; no extra tests.

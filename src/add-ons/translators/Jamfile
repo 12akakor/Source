@@ -22,3 +22,4 @@ SubInclude HAIKU_TOP src add-ons translators wonderbrush ;
 SubInclude HAIKU_TOP src add-ons translators icns ;
 SubInclude HAIKU_TOP src add-ons translators psd ;
 SubInclude HAIKU_TOP src add-ons translators qoi ;
+SubInclude HAIKU_TOP src add-ons translators jxl ;

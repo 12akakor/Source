@@ -534,6 +534,22 @@ if [ IsPackageAvailable libwebp_devel ] {
 }
 
 
+# libjxl
+if [ IsPackageAvailable libjxl_devel ] {
+	ExtractBuildFeatureArchives libjxl :
+		file: base libjxl
+			runtime: lib
+		file: devel libjxl_devel
+			depends: base
+			library: $(developLibDir)/libjxl.so
+			headers: $(developHeadersDir) $(developHeadersDir)/jxl
+		;
+	EnableBuildFeatures libjxl ;
+} else {
+	unavailableBuildFeatures += libjxl ;
+}
+
+
 # libavif
 if [ IsPackageAvailable libavif1.0_devel ] {
 	ExtractBuildFeatureArchives libavif :
