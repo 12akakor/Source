@@ -142,7 +142,7 @@ make_jxl_sample()
 
 
 static status_t
-translate_to_bitmap(BMemoryIO* source, const translator_info* info,
+translate_to_bitmap(BPositionIO* source, const translator_info* info,
 	BBitmap** _bitmap)
 {
 	BBitmapStream stream;
@@ -192,8 +192,8 @@ test_roundtrip(uint32 format, const char* description)
 	BMallocIO encoded;
 	status_t status = roster->Translate(&sourceStream, NULL, NULL, &encoded,
 		format);
-	check(status == B_OK && encoded.Size() > 0, description);
-	if (status != B_OK || encoded.Size() == 0)
+	check(status == B_OK && encoded.BufferLength() > 0, description);
+	if (status != B_OK || encoded.BufferLength() == 0)
 		return;
 
 	encoded.Seek(0, SEEK_SET);
