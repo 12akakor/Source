@@ -7,5 +7,6 @@
 #define JXL_EXPORT_H
 
 #define JXL_EXPORT
+#define JXL_DEPRECATED __attribute__((deprecated))
 
 #endif	// JXL_EXPORT_H
