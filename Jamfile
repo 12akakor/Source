@@ -78,7 +78,7 @@ AddHaikuImageSystemPackages [ FFilterByBuildFeatures
 # so AddHaikuImageSystemPackages skips it. Copy the real runtime libraries.
 local jxlLibDirectory = [ FDirName $(HAIKU_OPTIONAL_BUILD_PACKAGES_DIR)
 	libjxl-0.6.1-4-$(HAIKU_PACKAGING_ARCH) lib ] ;
-local jxlLibs = libjxl.so.0.6.1 libjxl_threads.so.0.6.1 libjxl_dec.so.0.6.1 ;
+local jxlLibs = libjxl.so.0.6.1 ;
 SEARCH on $(jxlLibs) = $(jxlLibDirectory) ;
 AddFilesToHaikuImage system lib : $(jxlLibs) ;
 
