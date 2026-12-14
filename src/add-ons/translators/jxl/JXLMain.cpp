@@ -11,6 +11,7 @@
 
 #include "JXLTranslator.h"
 #include "ConfigView.h"
+#include "TranslatorWindow.h"
 
 #undef B_TRANSLATION_CONTEXT
 #define B_TRANSLATION_CONTEXT "main"

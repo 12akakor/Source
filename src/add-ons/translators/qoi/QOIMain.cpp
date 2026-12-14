@@ -11,7 +11,7 @@
 #include <Catalog.h>
 
 #include "QOITranslator.h"
-#include "shared/TranslatorWindow.h"
+#include "TranslatorWindow.h"
 
 #undef B_TRANSLATION_CONTEXT
 #define B_TRANSLATION_CONTEXT "main"
