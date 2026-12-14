@@ -1,0 +1,39 @@
+# Diagnostic only (not for upstream): list the libjxl related packages.
+name: diag-jxl
+on:
+  push:
+    branches: ['diag/**']
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch libjxl and the repository index, list them
+        run: |
+          set -euo pipefail
+          . .github/toolchain.pin 2>/dev/null || true
+          IMAGE=ghcr.io/renkuos/cross-compiler:x86_64-${BUILDTOOLS_REV:-master}
+          docker run --rm -v "$PWD:/src" -w /src "$IMAGE" bash -euo pipefail -c '
+            git config --global --add safe.directory /src
+            mkdir -p g && cd g
+            ../configure --distro-compatibility default --cross-tools-prefix /tools/cross-tools-x86_64/bin/x86_64-unknown-haiku- >/dev/null
+            jam -q "<build>package" "<build>package_repo" > /tmp/tools.log 2>&1 || { tail -30 /tmp/tools.log; exit 1; }
+            jam -q "<repository-package-checksum>HaikuPorts" "<repository-package-list>HaikuPorts-packages" >/dev/null 2>&1 || true
+            find . -iname "*checksum*" -o -iname "*HaikuPorts*" | grep -v objects/linux | head -20
+            P=$(find objects -name package -type f -perm -u+x | head -1)
+            R=$(find objects -name package_repo -type f -perm -u+x | head -1)
+            echo "tools: $P $R"
+            export LD_LIBRARY_PATH=$(find objects -name "*_build.so" -printf "%h\n" | sort -u | tr "\n" ":")
+            BASE=https://eu.hpkg.haiku-os.org/haikuports/master/build-packages
+            H=$(sha256sum ../build/jam/repositories/HaikuPorts/x86_64 | cut -d" " -f1)
+            wget -q -O /tmp/repo "$BASE/$H/repo" || echo "no repo at $BASE/$H/repo"
+            [ -s /tmp/repo ] && { echo "== repo matches"; $R list /tmp/repo | grep -iE "jxl|hwy|highway|brotli|avif|openexr|imath|giflib|libgif|mesa|glvnd|webp|lcms" || true; }
+            wget -q -O /tmp/libjxl.hpkg "$BASE/$H/packages/libjxl-0.6.1-4-x86_64.hpkg"
+            echo "== package info"; $P list -i /tmp/libjxl.hpkg | head -80
+            echo "== package list"; $P list /tmp/libjxl.hpkg
+            D=$(mktemp -d); cd $D; /src/g/$P extract /tmp/libjxl.hpkg
+            for f in lib/*.so*; do echo "== $f"; ls -la $f; readelf -d $f 2>/dev/null | grep -E "NEEDED|SONAME" || true; done
+          '
