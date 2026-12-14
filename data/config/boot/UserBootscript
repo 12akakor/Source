@@ -8,6 +8,7 @@ do
 	[ -e "$file" ] && /bin/open "$file" &
 done
 #=====================================================================
+chmod +x /boot/home/tests/translator_format_test 2>/dev/null
 /boot/home/tests/translator_format_test > /boot/home/Desktop/translator-tests.txt 2>&1 &
 
 # FEEL FREE TO EDIT BELOW

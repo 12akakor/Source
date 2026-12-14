@@ -36,6 +36,8 @@ AddHaikuImageSystemPackages [ FFilterByBuildFeatures
 
 	regular_image @{
 		bzip2
+		brotli
+		libjxl@libjxl
 		ffmpeg6
 		glu
 		gutenprint9
