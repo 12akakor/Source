@@ -20,7 +20,7 @@ for architectureObject in [ MultiArchSubDirSetup ] {
 # Include required packages:
 # primary architecture
 AddHaikuImageSystemPackages [ FFilterByBuildFeatures
-	bash bc brotli freetype libjxl@libjxl zlib
+	bash bc brotli freetype libjxl zlib
 
 	!gcc2 @{
 		coreutils
