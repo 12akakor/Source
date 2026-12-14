@@ -114,6 +114,15 @@ jobs:
           echo "HAIKU_IMAGE_LABEL=RenkuOS" >> "$GITHUB_ENV"
           echo "RENKUOS_BUILD=${BUILD}" >> "$GITHUB_ENV"
 
+      # test images only: QOI and JPEG XL samples, see .github/x270/translators
+      - name: Make the translator test samples
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libjxl-tools python3-pil
+          cjxl --version | head -1
+          python3 .github/x270/translators/make-samples.py .github/x270/translators/out
+          cp .github/x270/translators/test-translators.sh .github/x270/translators/out/
+
       - name: Configure and build
         env:
           IMAGE: ${{ steps.img.outputs.image }}
@@ -171,6 +180,8 @@ jobs:
               echo "::error::no 64-bit haiku_loader.efi found"; exit 1
             fi
             cp "${LOADER64}" out/haiku_loader64.efi
+            # test images only: the runner checks the written files against these
+            cp -r .github/x270/translators/out out/translator-samples
           else
             # The EFI system partition with the 32-bit loader.
             ESP="$(find "${GEN}" -name esp.image | head -1)"
@@ -195,7 +206,7 @@ jobs:
     name: boot 32-bit EFI, 64-bit kernel
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -396,6 +407,129 @@ jobs:
             echo "::error::Kernel failed after the banner"; exit 1
           fi
 
+      # Test images only: boot the USB image to the desktop, where the
+      # UserBootscript runs /boot/home/tests/translators/test-translators.sh
+      # and writes its output to the syslog (and so to the serial port). A
+      # second, empty FAT disk (label RKTRANSCI) is attached; the test puts
+      # the QOI and JPEG XL files it wrote there, and this step decodes them
+      # on Linux and compares them with the PNGs they were made from.
+      - name: Translator test in the running system
+        timeout-minutes: 25
+        run: |
+          set -uo pipefail
+          sudo apt-get install -y -qq ovmf socat dosfstools mtools libjxl-tools python3-pil
+          rm -f ci-disk.img
+          truncate -s 64M ci-disk.img
+          mkfs.vfat -F 16 -n RKTRANSCI ci-disk.img >/dev/null
+          USB="$(ls usb/*.img | head -1)"
+          ACCEL=tcg
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm && ACCEL=kvm
+          fi
+          echo "accelerator: ${ACCEL}"
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd vars64.fd
+          : > serial-translators.log
+          qemu-system-x86_64 -machine q35 -cpu max -smp 2 -m 2048 \
+            -accel ${ACCEL} \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file=vars64.fd \
+            -drive file="${USB}",format=raw,if=ide,snapshot=on \
+            -drive file=ci-disk.img,format=raw,if=ide \
+            -display none -serial file:serial-translators.log \
+            -monitor unix:mon.sock,server,nowait -no-reboot &
+          QEMU=$!
+          trap "kill ${QEMU} 2>/dev/null || true" EXIT
+
+          done_re='ALL TESTS PASSED|SOME TESTS FAILED|Kernel Debugging Land|^PANIC:'
+          elapsed=0
+          while ! grep -qE "${done_re}" serial-translators.log; do
+            if ! kill -0 "${QEMU}" 2>/dev/null; then
+              echo "::error::QEMU exited after ${elapsed}s"; break
+            fi
+            if [ ${elapsed} -ge 1200 ]; then
+              echo "::error::no test result after ${elapsed}s"; break
+            fi
+            # Enter picks "Try it out" in the first boot prompt; it does
+            # nothing on the desktop
+            if grep -q "app_server" serial-translators.log; then
+              echo "sendkey ret" | socat - UNIX-CONNECT:mon.sock >/dev/null || true
+            fi
+            sleep 20
+            elapsed=$(( elapsed + 20 ))
+          done
+          sleep 10
+          kill "${QEMU}" 2>/dev/null; wait "${QEMU}" 2>/dev/null
+
+          result=0
+          grep -aE '^(OK|FAIL)|TESTS|^missing|^translators|^fuzz|runtime_loader|libjxl' \
+            serial-translators.log | tee translator-result.txt
+          grep -q 'ALL TESTS PASSED' serial-translators.log || result=1
+
+          echo "== the files RenkuOS wrote, decoded on Linux" | tee -a translator-result.txt
+          if grep -q 'translators: ci disk unmounted' serial-translators.log; then
+            mkdir -p written
+            mcopy -n -i ci-disk.img '::*' written/ || true
+            ls -la written
+            REF="$(find images -type d -name translator-samples | head -1)"
+            for f in written/*.jxl; do djxl "$f" "${f%.jxl}.png" >/dev/null 2>&1; done
+            python3 - "$REF" written <<'PY' | tee -a translator-result.txt || result=1
+          import os, sys
+          from PIL import Image
+          ref, written = sys.argv[1:3]
+          failed = 0
+          for name in ("rgba", "rgb"):
+              want = list(Image.open(os.path.join(ref, "ref-%s.png" % name)).convert("RGBA").getdata())
+              for kind, path in (("qoi", "%s-written.qoi" % name), ("jxl", "%s-written.png" % name)):
+                  try:
+                      got = list(Image.open(os.path.join(written, path)).convert("RGBA").getdata())
+                      ok = got == want
+                  except Exception as error:
+                      ok = False
+                      print("  %s: %s" % (path, error))
+                  print("%s %s written as %s by RenkuOS decodes to the same pixels on Linux"
+                      % ("OK" if ok else "FAIL", name, kind))
+                  failed |= not ok
+          # lossy decodings: close to the PNG converted to sRGB
+          import struct
+          def bits(path):
+              data = open(path, "rb").read()
+              magic, left, top, right, bottom, row_bytes, colors, size = struct.unpack(">I4fIII", data[:32])
+              width, height = int(right - left + 1), int(bottom - top + 1)
+              body = data[32:]
+              out = bytearray()
+              for y in range(height):
+                  for x in range(width):
+                      b, g, r, a = body[y * row_bytes + x * 4:y * row_bytes + x * 4 + 4]
+                      out += bytes((r, g, b))
+              return (width, height), bytes(out)
+          for name, reference in (("icc-lossy", "icc-ref.png"), ("lossy", "ref-rgb.png")):
+              try:
+                  size, got = bits(os.path.join(written, "decoded-%s.bits" % name))
+                  want = Image.open(os.path.join(ref, reference)).convert("RGB")
+                  diffs = [abs(p - q) for p, q in zip(got, want.tobytes())]
+                  mean = sum(diffs) / len(diffs)
+                  ok = size == want.size and mean <= 10
+                  detail = "max %d, mean %.2f" % (max(diffs), mean)
+              except Exception as error:
+                  ok, detail = False, str(error)
+              print("%s %s.jxl decodes close to the sRGB original (%s)" % ("OK" if ok else "FAIL", name, detail))
+              failed |= not ok
+          sys.exit(failed)
+          PY
+          else
+            echo "FAIL the test did not unmount the CI disk" | tee -a translator-result.txt
+            result=1
+          fi
+          {
+            echo "### Translator test (after ${elapsed}s, ${ACCEL})"
+            echo '```'
+            cat translator-result.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ $result != 0 ]; then
+            echo "::error::translator test failed"; tail -80 serial-translators.log; exit 1
+          fi
+
       - name: Upload guest screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -453,5 +587,6 @@ jobs:
           path: |
             serial.log
             serial-combined.log
+            serial-translators.log
             ovmf-files.txt
           retention-days: 14
