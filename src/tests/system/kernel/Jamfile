@@ -122,6 +122,13 @@ SubInclude HAIKU_TOP src tests system kernel cache ;
 SubInclude HAIKU_TOP src tests system kernel fs ;
 SubInclude HAIKU_TOP src tests system kernel disk_device_manager ;
 SubInclude HAIKU_TOP src tests system kernel device_manager ;
+UseHeaders [ FDirName $(HAIKU_TOP) headers private third_party jxl ] ;
+
+SimpleTest translator_format_test : translator_format_test.cpp
+	: be translation [ BuildFeatureAttribute libjxl : library ]
+		[ TargetLibstdc++ ]
+	;
+
 SubInclude HAIKU_TOP src tests system kernel file_corruption ;
 SubInclude HAIKU_TOP src tests system kernel scheduler ;
 SubInclude HAIKU_TOP src tests system kernel slab ;

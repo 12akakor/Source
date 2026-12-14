@@ -26,15 +26,4 @@ UnitTestLib libtranslatorstest.so
 	: $(libtranslation) be [ TargetLibstdc++ ]
 ;
 
-UseBuildFeatureHeaders libjxl ;
-UseHeaders [ FDirName $(HAIKU_TOP) headers private third_party jxl ] ;
-
-SimpleTest translator_format_test : translator_format_test.cpp
-	: be translation [ BuildFeatureAttribute libjxl : library ]
-		[ TargetLibstdc++ ]
-	;
-
-Includes [ FGristFiles translator_format_test.cpp ]
-	: [ BuildFeatureAttribute libjxl : headers ] ;
-
 SubInclude HAIKU_TOP src tests add-ons translators exif ;
