@@ -1,6 +1,7 @@
 SubDir HAIKU_TOP src add-ons translators jxl ;
 
 SubDirHdrs [ FDirName $(SUBDIR) $(DOTDOT) shared ] ;
+SubDirHdrs [ FDirName $(HAIKU_TOP) headers private third_party jxl ] ;
 
 AddResources JXLTranslator : JXLTranslator.rdef ;
 
