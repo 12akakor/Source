@@ -165,8 +165,9 @@ decode_jxl(const uint8* data, size_t size, BBitmap** _bitmap)
 			if (basicInfo.xsize == 0 || basicInfo.ysize == 0
 				|| basicInfo.xsize > 0x7fffffff
 				|| basicInfo.ysize > 0x7fffffff
-				|| basicInfo.num_color_channels != 1
-					&& basicInfo.num_color_channels != 3) {
+				|| basicInfo.have_animation
+				|| (basicInfo.num_color_channels != 1
+					&& basicInfo.num_color_channels != 3)) {
 				break;
 			}
 			format.num_channels = basicInfo.num_color_channels
@@ -191,6 +192,8 @@ decode_jxl(const uint8* data, size_t size, BBitmap** _bitmap)
 				break;
 			}
 		} else if (status == JXL_DEC_FULL_IMAGE) {
+			if (pixels == NULL)
+				break;
 			BBitmap* bitmap = new BBitmap(BRect(0, 0,
 				(int32)basicInfo.xsize - 1, (int32)basicInfo.ysize - 1),
 				B_RGBA32);
@@ -344,7 +347,7 @@ JXLTranslator::DerivedTranslate(BPositionIO* source,
 
 	if (info->type == JXL_IMAGE_FORMAT && outType == B_TRANSLATOR_BITMAP) {
 		off_t fileSize = source->Seek(0, SEEK_END);
-		if (fileSize < 2 || fileSize > 0x7fffffffLL)
+		if (fileSize < 2 || fileSize > 0x10000000LL)
 			return B_ERROR;
 		source->Seek(0, SEEK_SET);
 		uint8* buffer = new (std::nothrow) uint8[fileSize];

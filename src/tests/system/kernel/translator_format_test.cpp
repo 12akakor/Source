@@ -155,7 +155,8 @@ translate_to_bitmap(BPositionIO* source, const translator_info* info,
 
 
 static void
-test_case(BMemoryIO* source, uint32 expectedType, const char* description)
+test_case(BMemoryIO* source, uint32 expectedType, const char* description,
+	bool expectDecode = true)
 {
 	BTranslatorRoster* roster = BTranslatorRoster::Default();
 	translator_info info;
@@ -171,8 +172,9 @@ test_case(BMemoryIO* source, uint32 expectedType, const char* description)
 	source->Seek(0, SEEK_SET);
 	BBitmap* bitmap = NULL;
 	status_t result = translate_to_bitmap(source, &info, &bitmap);
-	check(result == B_OK && bitmap != NULL && bitmap->IsValid(),
-		"  decode to BBitmap");
+	bool decodeOk = result == B_OK && bitmap != NULL && bitmap->IsValid();
+	check(decodeOk == expectDecode, expectDecode
+		? "  decode to BBitmap" : "  bad file rejected without crash");
 	delete bitmap;
 }
 
@@ -241,7 +243,7 @@ main()
 	BMemoryIO goodQoi(kGoodQoi, sizeof(kGoodQoi));
 	test_case(&goodQoi, QOI_FORMAT, "identify and decode a good QOI");
 	BMemoryIO badQoi(kBadQoi, sizeof(kBadQoi));
-	test_case(&badQoi, QOI_FORMAT, "truncated QOI does not crash");
+	test_case(&badQoi, QOI_FORMAT, "truncated QOI does not crash", false);
 	BMemoryIO garbage(kGarbage, strlen((const char*)kGarbage));
 	test_case(&garbage, 0, "garbage is not identified as QOI");
 
@@ -258,7 +260,7 @@ main()
 				"identify and decode a good JPEG XL");
 			BMemoryIO shortJxl(data, 8);
 			test_case(&shortJxl, JXL_FORMAT,
-				"truncated JPEG XL does not crash");
+				"truncated JPEG XL does not crash", false);
 			free(data);
 		} else {
 			check(false, "read the generated JPEG XL sample");

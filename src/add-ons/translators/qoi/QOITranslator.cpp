@@ -137,7 +137,7 @@ QOITranslator::DerivedTranslate(BPositionIO* source,
 
 	if (info->type == QOI_IMAGE_FORMAT && outType == B_TRANSLATOR_BITMAP) {
 		off_t fileSize = source->Seek(0, SEEK_END);
-		if (fileSize < 20 || fileSize > 0x7fffffffLL)
+		if (fileSize < 20 || fileSize > 0x10000000LL)
 			return B_ERROR;
 		source->Seek(0, SEEK_SET);
 

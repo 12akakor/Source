@@ -215,6 +215,12 @@ SYSTEM_ADD_ONS_TRANSLATORS += [ FFilterByBuildFeatures
 	WonderBrushTranslator
 ] ;
 
+# HaikuPorts keeps the libjxl soname symlinks in the devel package. The
+# translator and its test need them at runtime.
+AddSymlinkToHaikuImage system lib : /boot/system/lib/libjxl.so.0.6.1 : libjxl.so.0.6 ;
+AddSymlinkToHaikuImage system lib : /boot/system/lib/libjxl_threads.so.0.6.1 : libjxl_threads.so.0.6 ;
+AddSymlinkToHaikuImage system lib : /boot/system/lib/libjxl_dec.so.0.6.1 : libjxl_dec.so.0.6 ;
+
 SYSTEM_ADD_ONS_MEDIA += [ FFilterByBuildFeatures
 	cortex_audioadapter.media_addon
 	cortex_flanger.media_addon
