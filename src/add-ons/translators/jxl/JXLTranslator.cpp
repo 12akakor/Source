@@ -14,11 +14,11 @@
 #include <DataIO.h>
 #include <string.h>
 
-#include <jxl/codestream_header.h>
-#include <jxl/color_encoding.h>
-#include <jxl/decode.h>
-#include <jxl/encode.h>
-#include <jxl/types.h>
+#include "jxl/codestream_header.h"
+#include "jxl/color_encoding.h"
+#include "jxl/decode.h"
+#include "jxl/encode.h"
+#include "jxl/types.h"
 
 #include <new>
 

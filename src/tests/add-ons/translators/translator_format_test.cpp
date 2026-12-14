@@ -11,9 +11,9 @@
 #include <TranslatorFormats.h>
 #include <TranslatorRoster.h>
 
-#include <jxl/color_encoding.h>
-#include <jxl/encode.h>
-#include <jxl/types.h>
+#include "jxl/color_encoding.h"
+#include "jxl/encode.h"
+#include "jxl/types.h"
 
 #include <errno.h>
 #include <stdio.h>
