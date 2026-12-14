@@ -119,7 +119,7 @@ jobs:
               cd generated.x86_64
               ../configure --distro-compatibility default \
                 --cross-tools-prefix /tools/cross-tools-x86_64/bin/x86_64-unknown-haiku-
-              jam -q -j"$(nproc)" @nightly-raw
+              jam -q -j"$(nproc)" @nightly-raw || jam -q -j"$(nproc)" @nightly-raw
               jam -q -j"$(nproc)" haiku_loader.efi
             '
 
