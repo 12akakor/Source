@@ -171,6 +171,8 @@ jobs:
               echo "::error::no 64-bit haiku_loader.efi found"; exit 1
             fi
             cp "${LOADER64}" out/haiku_loader64.efi
+            # test images only: the runner makes the FAT disks with this
+            cp .github/x270/fat/make-disks.sh out/
           else
             # The EFI system partition with the 32-bit loader.
             ESP="$(find "${GEN}" -name esp.image | head -1)"
@@ -195,7 +197,7 @@ jobs:
     name: boot 32-bit EFI, 64-bit kernel
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -396,6 +398,89 @@ jobs:
             echo "::error::Kernel failed after the banner"; exit 1
           fi
 
+      # Test images only: boot the USB image with four FAT disks attached (see
+      # .github/x270/fat/make-disks.sh). The UserBootscript runs
+      # /boot/home/tests/fat/test-fat.sh, which mounts each by its label, writes
+      # a file and reads it back after a remount; its output goes to the syslog
+      # and so to the serial port. Linux then checks the disks.
+      - name: FAT test in the running system
+        timeout-minutes: 25
+        run: |
+          set -uo pipefail
+          sudo apt-get install -y -qq ovmf socat dosfstools mtools fdisk
+          mkdir -p fat
+          bash "$(find images -name make-disks.sh | head -1)" fat
+          USB="$(ls usb/*.img | head -1)"
+          ACCEL=tcg
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm && ACCEL=kvm
+          fi
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd vars64.fd
+          : > serial-fat.log
+          qemu-system-x86_64 -machine q35 -cpu max -smp 2 -m 2048 \
+            -accel ${ACCEL} \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file=vars64.fd \
+            -drive file="${USB}",format=raw,if=ide,snapshot=on \
+            -drive file=fat/fat32-super.img,format=raw,if=ide \
+            -drive file=fat/fat32-mbr.img,format=raw,if=ide \
+            -drive file=fat/fat32-fat1.img,format=raw,if=ide \
+            -drive file=fat/fat16.img,format=raw,if=ide \
+            -display none -serial file:serial-fat.log \
+            -monitor unix:mon.sock,server,nowait -no-reboot &
+          QEMU=$!
+          trap "kill ${QEMU} 2>/dev/null || true" EXIT
+
+          done_re='ALL TESTS PASSED|SOME TESTS FAILED|no test FAT disks|Kernel Debugging Land|^PANIC:'
+          elapsed=0
+          while ! grep -qaE "${done_re}" serial-fat.log; do
+            if ! kill -0 "${QEMU}" 2>/dev/null; then
+              echo "::error::QEMU exited after ${elapsed}s"; break
+            fi
+            if [ ${elapsed} -ge 1200 ]; then
+              echo "::error::no test result after ${elapsed}s"; break
+            fi
+            # Enter picks "Try it out" in the first boot prompt
+            if grep -qa "app_server" serial-fat.log; then
+              echo "sendkey ret" | socat - UNIX-CONNECT:mon.sock >/dev/null || true
+            fi
+            sleep 20
+            elapsed=$(( elapsed + 20 ))
+          done
+          sleep 10
+          kill "${QEMU}" 2>/dev/null; wait "${QEMU}" 2>/dev/null
+
+          result=0
+          grep -aE '^(OK|FAIL) |TESTS PASSED|TESTS FAILED|^no test FAT|^fat|active FAT|out of range|RKF|^ls:|^total|^d|^-|^cat:|^mountvolume|^unmount' \
+            serial-fat.log | tee fat-result.txt
+          grep -qa 'ALL TESTS PASSED' serial-fat.log || result=1
+          [ "$(grep -ac '^OK ' fat-result.txt)" = 8 ] || { echo "FAIL expected 8 OK lines"; result=1; }
+
+          echo "== the disks, checked on Linux" | tee -a fat-result.txt
+          check() {	# image mtools-offset
+            local spec="$1$2"
+            if [ -z "$2" ] && ! fsck.fat -n "$1" > fsck.txt 2>&1; then
+              echo "FAIL fsck.fat -n $1"; sed 's/^/    /' fsck.txt | head -15; result=1
+            fi
+            got=$(mtype -i "$spec" ::/renkutest/file.txt 2>&1)
+            [ "$got" = "FAT test written by RenkuOS" ] \
+              && echo "OK $1: the file RenkuOS wrote reads back on Linux" \
+              || { echo "FAIL $1: the file RenkuOS wrote reads back on Linux ($got)"; result=1; }
+          }
+          check fat/fat32-super.img "" | tee -a fat-result.txt
+          check fat/fat32-mbr.img "@@1M" | tee -a fat-result.txt
+          check fat/fat16.img "" | tee -a fat-result.txt
+          grep -q '^FAIL' fat-result.txt && result=1
+          {
+            echo "### FAT test (after ${elapsed}s, ${ACCEL})"
+            echo '```'
+            cat fat-result.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ $result != 0 ]; then
+            echo "::error::FAT test failed"; tail -60 serial-fat.log; exit 1
+          fi
+
       - name: Upload guest screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -453,5 +538,6 @@ jobs:
           path: |
             serial.log
             serial-combined.log
+            serial-fat.log
             ovmf-files.txt
           retention-days: 14
