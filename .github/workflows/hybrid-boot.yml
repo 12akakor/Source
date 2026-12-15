@@ -114,6 +114,16 @@ jobs:
           echo "HAIKU_IMAGE_LABEL=RenkuOS" >> "$GITHUB_ENV"
           echo "RENKUOS_BUILD=${BUILD}" >> "$GITHUB_ENV"
 
+      # test images only: HEIC samples, see .github/x270/heic
+      - name: Make the HEIC test samples
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libheif-examples libheif-plugin-x265 \
+            libheif-plugin-libde265 python3-pil
+          heif-enc --version | head -1
+          python3 .github/x270/heic/make-samples.py .github/x270/heic/out
+          cp .github/x270/heic/test-heic.sh .github/x270/heic/out/
+
       - name: Configure and build
         env:
           IMAGE: ${{ steps.img.outputs.image }}
@@ -171,6 +181,10 @@ jobs:
               echo "::error::no 64-bit haiku_loader.efi found"; exit 1
             fi
             cp "${LOADER64}" out/haiku_loader64.efi
+            # test images only: the runner compares the decoded images with these
+            mkdir -p out/heic-samples
+            cp .github/x270/heic/out/*.png .github/x270/heic/out/samples.txt \
+              .github/x270/heic/compare.py out/heic-samples/
           else
             # The EFI system partition with the 32-bit loader.
             ESP="$(find "${GEN}" -name esp.image | head -1)"
@@ -195,7 +209,7 @@ jobs:
     name: boot 32-bit EFI, 64-bit kernel
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -396,6 +410,82 @@ jobs:
             echo "::error::Kernel failed after the banner"; exit 1
           fi
 
+      # Test images only: boot the USB image to the desktop, where the
+      # UserBootscript runs /boot/home/tests/heic/test-heic.sh and writes its
+      # output to the syslog (and so to the serial port). The decoded images
+      # go to a second, empty FAT disk (label RKHEICCI); this step compares
+      # them with libheif's decoding of the same files.
+      - name: HEIC test in the running system
+        timeout-minutes: 25
+        run: |
+          set -uo pipefail
+          sudo apt-get install -y -qq ovmf socat dosfstools mtools python3-pil
+          rm -f ci-disk.img
+          truncate -s 64M ci-disk.img
+          mkfs.vfat -F 16 -n RKHEICCI ci-disk.img >/dev/null
+          USB="$(ls usb/*.img | head -1)"
+          ACCEL=tcg
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm && ACCEL=kvm
+          fi
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd vars64.fd
+          : > serial-heic.log
+          qemu-system-x86_64 -machine q35 -cpu max -smp 2 -m 2048 \
+            -accel ${ACCEL} \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file=vars64.fd \
+            -drive file="${USB}",format=raw,if=ide,snapshot=on \
+            -drive file=ci-disk.img,format=raw,if=ide \
+            -display none -serial file:serial-heic.log \
+            -monitor unix:mon.sock,server,nowait -no-reboot &
+          QEMU=$!
+          trap "kill ${QEMU} 2>/dev/null || true" EXIT
+
+          done_re='ALL TESTS PASSED|SOME TESTS FAILED|Kernel Debugging Land|^PANIC:'
+          elapsed=0
+          while ! grep -qaE "${done_re}" serial-heic.log; do
+            if ! kill -0 "${QEMU}" 2>/dev/null; then
+              echo "::error::QEMU exited after ${elapsed}s"; break
+            fi
+            if [ ${elapsed} -ge 1200 ]; then
+              echo "::error::no test result after ${elapsed}s"; break
+            fi
+            # Enter picks "Try it out" in the first boot prompt
+            if grep -qa "app_server" serial-heic.log; then
+              echo "sendkey ret" | socat - UNIX-CONNECT:mon.sock >/dev/null || true
+            fi
+            sleep 20
+            elapsed=$(( elapsed + 20 ))
+          done
+          sleep 10
+          kill "${QEMU}" 2>/dev/null; wait "${QEMU}" 2>/dev/null
+
+          result=0
+          grep -aE '^(OK|FAIL) |TESTS PASSED|TESTS FAILED|^fuzz|^heic|runtime_loader' \
+            serial-heic.log | tee heic-result.txt
+          grep -qa 'ALL TESTS PASSED' serial-heic.log || result=1
+
+          echo "== the decoded images, compared with libheif" | tee -a heic-result.txt
+          if grep -qa 'heic: ci disk unmounted' serial-heic.log; then
+            mkdir -p decoded
+            mcopy -n -i ci-disk.img '::*' decoded/ || true
+            REF="$(find images -type d -name heic-samples | head -1)"
+            python3 "$REF/compare.py" "$REF" decoded | tee -a heic-result.txt \
+              || result=1
+          else
+            echo "FAIL the test did not unmount the CI disk" | tee -a heic-result.txt
+            result=1
+          fi
+          {
+            echo "### HEIC test (after ${elapsed}s, ${ACCEL})"
+            echo '```'
+            cat heic-result.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ $result != 0 ]; then
+            echo "::error::HEIC test failed"; tail -80 serial-heic.log; exit 1
+          fi
+
       - name: Upload guest screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -453,5 +543,6 @@ jobs:
           path: |
             serial.log
             serial-combined.log
+            serial-heic.log
             ovmf-files.txt
           retention-days: 14
