@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: MIT
+
+SubDir HAIKU_TOP src add-ons translators heic ;
+
+SubDirHdrs [ FDirName $(SUBDIR) $(DOTDOT) shared ] ;
+SubDirC++Flags -D__STDC_CONSTANT_MACROS ;
+
+AddResources HEICTranslator : HEICTranslator.rdef ;
+
+local sources =
+	HEICMain.cpp
+	HEICTranslator.cpp
+	HEICDecoder.cpp
+	HEIFReader.cpp
+	ConfigView.cpp
+	;
+
+local architectureObject ;
+for architectureObject in [ MultiArchSubDirSetup ] {
+	on $(architectureObject) {
+		UseBuildFeatureHeaders ffmpeg ;
+		Includes [ FGristFiles $(sources) ]
+			: [ BuildFeatureAttribute ffmpeg : headers ] ;
+		# FFmpeg's headers include each other without their directory, which
+		# gcc 2 does not find next to the including header
+		local ffmpegHeaders = [ BuildFeatureAttribute ffmpeg : headers : path ] ;
+		UseHeaders [ FDirName $(ffmpegHeaders) libavcodec ] ;
+		UseHeaders [ FDirName $(ffmpegHeaders) libavutil ] ;
+		UseHeaders [ FDirName $(ffmpegHeaders) libswscale ] ;
+
+		# only the decoder, its utilities and the scaler, not all of FFmpeg
+		local libraries ;
+		local library ;
+		for library in [ BuildFeatureAttribute ffmpeg : libraries ] {
+			if $(library:G=:BS) in libavcodec.so libavutil.so libswscale.so {
+				libraries += $(library) ;
+			}
+		}
+
+		Translator [ MultiArchDefaultGristFiles HEICTranslator ] :
+			$(sources)
+			: be translation [ MultiArchDefaultGristFiles libtranslatorsutils.a ]
+				$(libraries) [ TargetLibsupc++ ] localestub
+			: true
+		;
+	}
+}
+
+DoCatalogs HEICTranslator :
+	x-vnd.Haiku-HEICTranslator
+	:
+	HEICMain.cpp
+	ConfigView.cpp
+	HEICTranslator.cpp
+;
