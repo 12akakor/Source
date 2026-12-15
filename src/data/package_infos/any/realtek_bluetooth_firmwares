@@ -8,12 +8,8 @@ packager		"The Haiku build system"
 vendor			"Haiku Project"
 
 copyrights		"Realtek Semiconductor Corporation"
-licenses		"Realtek rtlwifi (firmware)"
+licenses		"Realtek Bluetooth (firmware)"
 
 provides {
 	realtek_bluetooth_firmwares = 20261215
-}
-
-requires {
-	realtek_rtw88_wifi_firmwares
 }

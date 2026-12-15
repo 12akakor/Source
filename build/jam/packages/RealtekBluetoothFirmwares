@@ -3,8 +3,9 @@
 # Patch and configuration for the Bluetooth part of the Realtek RTL8723BS on
 # the UART of Intel Bay Trail tablets (ACPI OBDA8723), which h5rtl loads.
 # From linux-firmware, pinned to the same commit as the Realtek WiFi
-# firmware and checked against their SHA-256. The licence text comes with
-# realtek_rtw88_wifi_firmwares, which this package requires.
+# firmware and checked against their SHA-256. The licence is the rtlwifi
+# firmware licence, under its own name so that it does not clash with the
+# copy in realtek_rtw88_wifi_firmwares.
 local realtekBluetoothFirmwarePackage = realtek_bluetooth_firmwares.hpkg ;
 HaikuPackage $(realtekBluetoothFirmwarePackage) ;
 
@@ -22,9 +23,16 @@ local configFile = [ DownloadFile rtl8723bs_config.bin
 	:
 	: a6319ce368257b45820fcf11f8821b6eea7ddcc649f59a282498bf7a33210103 ] ;
 
+local licenseFile = [ DownloadFile LICENCE.rtlwifi_firmware.txt
+	: $(linuxFirmware)/LICENSES/LICENCE.rtlwifi_firmware.txt
+	:
+	: a61351665b4f264f6c631364f85b907d8f8f41f8b369533ef4021765f9f3b62e ] ;
+
 AddFilesToPackage data firmware realtek_bt : $(patchFile) ;
 AddFilesToPackage data firmware realtek_bt : $(configFile)
 	: rtl8723bs_config-OBDA8723.bin ;
+AddFilesToPackage data licenses : $(licenseFile)
+	: "Realtek Bluetooth (firmware)" ;
 
 BuildHaikuPackage $(realtekBluetoothFirmwarePackage)
 	: realtek_bluetooth_firmwares ;
