@@ -1,0 +1,19 @@
+name			realtek_bluetooth_firmwares
+version			20261215-1
+architecture	any
+summary			"Firmware for Realtek UART Bluetooth controllers"
+description		"Patch and configuration for the Bluetooth part of the Realtek RTL8723BS on the UART of Intel Bay Trail tablets, which the h5rtl driver loads. The files come from linux-firmware."
+
+packager		"The Haiku build system"
+vendor			"Haiku Project"
+
+copyrights		"Realtek Semiconductor Corporation"
+licenses		"Realtek rtlwifi (firmware)"
+
+provides {
+	realtek_bluetooth_firmwares = 20261215
+}
+
+requires {
+	realtek_rtw88_wifi_firmwares
+}

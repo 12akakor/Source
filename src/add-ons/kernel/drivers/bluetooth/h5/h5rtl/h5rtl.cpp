@@ -10,9 +10,11 @@
 	of the UART (80860F0A). The controller speaks the Three-wire UART transport
 	(H5, Bluetooth Core Volume 4 Part D) at 115200 baud with even parity.
 
-	This first step powers the controller, sets up the UART and the H5 link,
-	and reads the controller's version; it does not load the patch and does
-	not register with the HCI layer yet.
+	The driver powers the controller, sets up the UART and the H5 link, loads
+	the Realtek patch with its configuration (linux-firmware rtl_bt files),
+	switches to the configured baud rate and then publishes
+	bluetooth/h5/<n> for bluetooth_server, passing HCI packets between the
+	H5 link and the HCI layer.
 
 	The UART is a DesignWare 16550 (registers 4 bytes apart) with the LPSS
 	private registers at 0x800, among them the fractional clock divider in
@@ -21,10 +23,14 @@
 
 
 #include <new>
+#include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <ACPI.h>
+#include <FindDirectory.h>
 #include <KernelExport.h>
 #include <condition_variable.h>
 #include <device_manager.h>
@@ -33,6 +39,8 @@
 #include <util/AutoLock.h>
 
 #include <baytrail_gpio.h>
+#include <bluetooth/HCI/btHCI_transport.h>
+#include <net_buffer.h>
 
 extern "C" {
 #	include "acpi.h"
@@ -42,6 +50,8 @@ extern "C" {
 #define LOG(x...)	dprintf("h5rtl: " x)
 
 #define H5RTL_DRIVER_MODULE_NAME	"drivers/bluetooth/h5/h5rtl/driver_v1"
+#define H5RTL_DEVICE_MODULE_NAME	"drivers/bluetooth/h5/h5rtl/device_v1"
+#define H5RTL_PUBLISH_PATH			"bluetooth/h5/0"
 
 // DesignWare UART, 32 bit registers
 #define UART_RBR		0x00
@@ -70,6 +80,7 @@ extern "C" {
 #define MCR_DTR			0x01
 #define MCR_RTS			0x02
 #define MCR_OUT2		0x08
+#define MCR_AUTO_FLOW	0x20
 #define LSR_DATA		0x01
 #define LSR_ERRORS		0x1e
 #define LSR_THRE		0x20
@@ -115,7 +126,17 @@ static const uint8 kWoken[] = { 0x06, 0xf9 };
 #define HCI_EVENT_COMMAND_STATUS	0x0f
 #define HCI_RESET					0x0c03
 #define HCI_READ_LOCAL_VERSION		0x1001
+#define HCI_READ_BD_ADDR			0x1009
 #define RTL_READ_ROM_VERSION		0xfc6d
+#define RTL_SET_BAUD_RATE			0xfc17
+#define RTL_DOWNLOAD				0xfc20
+#define RTL_FRAGMENT				252
+#define RTL_FIRMWARE_MAX			(256 * 1024)
+
+#define RTL_FIRMWARE		"rtl8723bs_fw.bin"
+#define RTL_CONFIG			"rtl8723bs_config-OBDA8723.bin"
+#define RTL_LMP_8723B		0x8723
+#define RTL_PROJECT_8723B	1
 
 
 struct h5rtl {
@@ -170,6 +191,16 @@ struct h5rtl {
 	uint32			eventLength;
 	bool			eventReady;
 
+	// reliable packets go out one at a time
+	mutex			sendLock;
+
+	// towards the HCI layer
+	bool			ready;
+	bool			up;
+	int32			openCount;
+	hci_id			hciId;
+	bt_hci_transport_hooks hooks;
+
 	thread_id		rxThread;
 	thread_id		setupThread;
 	volatile bool	stop;
@@ -177,6 +208,10 @@ struct h5rtl {
 
 
 static device_manager_info* sDeviceManager;
+static bt_hci_module_info* sHci;
+static net_buffer_module_info* sBufferModule;
+static h5rtl* sDevice;
+	// the HCI hooks only get the hci_id; there is one such controller
 
 
 //	#pragma mark - UART
@@ -384,6 +419,7 @@ static status_t
 h5_send_reliable(h5rtl* device, uint8 type, const uint8* payload,
 	size_t length)
 {
+	MutexLocker sendLocker(device->sendLock);
 	MutexLocker locker(device->lock);
 	if (!device->configured)
 		return B_NOT_INITIALIZED;
@@ -411,26 +447,38 @@ h5_send_reliable(h5rtl* device, uint8 type, const uint8* payload,
 }
 
 
-static void
+/*!	Keeps an event for hci_command() while the driver sets the controller
+	up; afterwards events and ACL data go to the HCI layer.
+	Returns whether the packet is for the HCI layer.
+*/
+static bool
 h5_deliver(h5rtl* device, uint8 type, const uint8* payload, size_t length)
 {
+	if (device->up)
+		return type == H5_EVENT || type == H5_ACL;
+
 	if (type != H5_EVENT || length < 2 || length > sizeof(device->event))
-		return;
+		return false;
 
 	memcpy(device->event, payload, length);
 	device->eventLength = length;
 	device->eventReady = true;
 	device->changed.NotifyAll();
+	return false;
 }
 
 
-/*!	Handles one received, unescaped frame. Called with device->lock held. */
-static void
-h5_receive_frame(h5rtl* device, const uint8* frame, size_t length)
+/*!	Handles one received, unescaped frame. Called with device->lock held.
+	Returns whether the payload (\a _payload, \a _length) of type \a _type
+	goes to the HCI layer.
+*/
+static bool
+h5_receive_frame(h5rtl* device, const uint8* frame, size_t length,
+	uint8* _type, const uint8** _payload, size_t* _length)
 {
 	if (length < 4 || (uint8)(frame[0] + frame[1] + frame[2] + frame[3])
 			!= 0xff) {
-		return;
+		return false;
 	}
 
 	bool reliable = (frame[0] & 0x80) != 0;
@@ -440,15 +488,20 @@ h5_receive_frame(h5rtl* device, const uint8* frame, size_t length)
 	uint8 type = frame[1] & 0x0f;
 	size_t payloadLength = (frame[1] >> 4) | ((size_t)frame[2] << 4);
 	if (length != 4 + payloadLength + (integrity ? 2 : 0))
-		return;
+		return false;
 	const uint8* payload = frame + 4;
 
 	if (type == H5_LINK) {
 		if (payloadLength < 2)
-			return;
+			return false;
 		if (memcmp(payload, kSync, 2) == 0) {
-			if (device->configured)
+			if (device->configured) {
+				// the controller was reset: the link must be set up again
 				LOG("controller sent SYNC again: it was reset\n");
+				device->configured = false;
+				device->synced = false;
+				device->changed.NotifyAll();
+			}
 			h5_link_message(device, kSyncResponse, sizeof(kSyncResponse));
 		} else if (memcmp(payload, kSyncResponse, 2) == 0) {
 			device->synced = true;
@@ -462,11 +515,11 @@ h5_receive_frame(h5rtl* device, const uint8* frame, size_t length)
 			device->changed.NotifyAll();
 		} else if (memcmp(payload, kWakeup, 2) == 0)
 			h5_link_message(device, kWoken, sizeof(kWoken));
-		return;
+		return false;
 	}
 
 	if (!device->configured)
-		return;
+		return false;
 
 	if (device->txWaiting && ack == ((device->txSeq + 1) & 7)) {
 		device->txSeq = ack;
@@ -475,14 +528,41 @@ h5_receive_frame(h5rtl* device, const uint8* frame, size_t length)
 	}
 
 	if (!reliable)
-		return;
+		return false;
 
+	bool deliver = false;
 	if (seq == device->rxAck) {
 		device->rxAck = (device->rxAck + 1) & 7;
-		h5_deliver(device, type, payload, payloadLength);
+		deliver = h5_deliver(device, type, payload, payloadLength);
 	}
 	// acknowledge also a repeated packet, its first ack got lost
 	h5_send(device, H5_ACK, false, 0, NULL, 0);
+
+	*_type = type;
+	*_payload = payload;
+	*_length = payloadLength;
+	return deliver;
+}
+
+
+static void
+h5_frame_complete(h5rtl* device)
+{
+	uint8 type;
+	const uint8* payload;
+	size_t length;
+
+	MutexLocker locker(device->lock);
+	bool deliver = h5_receive_frame(device, device->frame,
+		device->frameLength, &type, &payload, &length);
+	locker.Unlock();
+
+	// the frame buffer only changes in this thread, so the payload stays
+	// valid outside the lock
+	if (deliver && sHci != NULL) {
+		sHci->PostTransportPacket(device->hciId,
+			type == H5_EVENT ? BT_EVENT : BT_ACL, (void*)payload, length);
+	}
 }
 
 
@@ -512,14 +592,12 @@ rx_thread(void* data)
 			if (count == 0)
 				break;
 
-			MutexLocker locker(device->lock);
 			for (uint32 i = 0; i < count; i++) {
 				uint8 byte = chunk[i];
 				if (byte == 0xc0) {
 					if (device->inFrame && device->frameLength > 0
 						&& !device->frameTooLong) {
-						h5_receive_frame(device, device->frame,
-							device->frameLength);
+						h5_frame_complete(device);
 					}
 					device->inFrame = true;
 					device->frameLength = 0;
@@ -595,13 +673,17 @@ hci_command(h5rtl* device, uint16 opcode, const uint8* parameters,
 	if (length > 0)
 		memcpy(packet + 3, parameters, length);
 
+	status_t status = B_OK;
 	{
 		MutexLocker locker(device->lock);
 		device->eventReady = false;
+		bool configured = device->configured;
+		locker.Unlock();
+		if (!configured)
+			status = h5_link_up(device);
 	}
-
-	status_t status = h5_send_reliable(device, H5_COMMAND, packet,
-		3 + length);
+	if (status == B_OK)
+		status = h5_send_reliable(device, H5_COMMAND, packet, 3 + length);
 	if (status != B_OK)
 		return status;
 
@@ -651,6 +733,314 @@ power_cycle(h5rtl* device)
 }
 
 
+/*!	Reads a file from data/firmware/realtek_bt, the non-packaged directory
+	first.
+*/
+static status_t
+read_firmware(const char* name, uint8** _data, size_t* _size)
+{
+	static const directory_which kDirectories[] = {
+		B_SYSTEM_NONPACKAGED_DATA_DIRECTORY,
+		B_SYSTEM_DATA_DIRECTORY,
+	};
+
+	int fd = -1;
+	for (size_t i = 0; i < B_COUNT_OF(kDirectories) && fd < 0; i++) {
+		char base[B_PATH_NAME_LENGTH];
+		if (find_directory(kDirectories[i], -1, false, base, sizeof(base))
+				!= B_OK) {
+			continue;
+		}
+		char path[B_PATH_NAME_LENGTH];
+		snprintf(path, sizeof(path), "%s/firmware/realtek_bt/%s", base, name);
+		fd = open(path, O_RDONLY);
+	}
+	if (fd < 0)
+		return B_ENTRY_NOT_FOUND;
+
+	off_t size = lseek(fd, 0, SEEK_END);
+	lseek(fd, 0, SEEK_SET);
+	if (size <= 0 || size > RTL_FIRMWARE_MAX) {
+		close(fd);
+		return B_BAD_DATA;
+	}
+
+	uint8* data = (uint8*)malloc(size);
+	if (data == NULL) {
+		close(fd);
+		return B_NO_MEMORY;
+	}
+	ssize_t bytesRead = read(fd, data, size);
+	close(fd);
+	if (bytesRead != size) {
+		free(data);
+		return B_IO_ERROR;
+	}
+
+	*_data = data;
+	*_size = size;
+	return B_OK;
+}
+
+
+static inline uint16
+le16(const uint8* data)
+{
+	return data[0] | (data[1] << 8);
+}
+
+
+static inline uint32
+le32(const uint8* data)
+{
+	return data[0] | (data[1] << 8) | (data[2] << 16)
+		| ((uint32)data[3] << 24);
+}
+
+
+/*!	Finds the UART entry (offset 0x000c) of a Realtek configuration file:
+	the controller's baud rate code and whether it uses flow control.
+*/
+static bool
+rtl_uart_config(const uint8* config, size_t size, uint32* _baudCode,
+	bool* _flowControl)
+{
+	static const uint8 kSignature[] = { 0x55, 0xab, 0x23, 0x87 };
+	if (size < 6 || memcmp(config, kSignature, 4) != 0)
+		return false;
+
+	size_t end = 6 + le16(config + 4);
+	if (end > size)
+		end = size;
+	for (size_t position = 6; position + 3 <= end;) {
+		uint16 offset = le16(config + position);
+		uint8 length = config[position + 2];
+		const uint8* data = config + position + 3;
+		if (position + 3 + length > end)
+			break;
+		if (offset == 0x000c && length >= 4) {
+			*_baudCode = le32(data);
+			*_flowControl = length >= 13 && (data[12] & 0x04) != 0;
+			return true;
+		}
+		position += 3 + length;
+	}
+	return false;
+}
+
+
+/*!	The baud rates the Realtek codes stand for (Linux btrtl). */
+static uint32
+rtl_baud_rate(uint32 code)
+{
+	static const struct {
+		uint32	code;
+		uint32	rate;
+	} kRates[] = {
+		{ 0x0252c014, 115200 },
+		{ 0x0252c00a, 230400 },
+		{ 0x05f75004, 921600 },
+		{ 0x00005004, 1000000 },
+		{ 0x04928002, 1500000 },
+		{ 0x01128002, 1500000 },
+		{ 0x00005002, 2000000 },
+		{ 0x0000b001, 2500000 },
+		{ 0x04928001, 3000000 },
+		{ 0x052a6001, 3500000 },
+		{ 0x00005001, 4000000 },
+	};
+
+	for (size_t i = 0; i < B_COUNT_OF(kRates); i++) {
+		if (kRates[i].code == code)
+			return kRates[i].rate;
+	}
+	return 0;
+}
+
+
+/*!	Builds what is downloaded: the patch for this ROM version from the
+	"Realtech" epatch file, its last four bytes replaced by the firmware
+	version, followed by the configuration file (as Linux btrtl does).
+*/
+static status_t
+rtl_build_patch(const uint8* firmware, size_t firmwareSize,
+	const uint8* config, size_t configSize, uint8 romVersion,
+	uint8** _patch, size_t* _patchSize)
+{
+	static const uint8 kExtension[] = { 0x51, 0x04, 0xfd, 0x77 };
+	if (firmwareSize < 14 + 4 || memcmp(firmware, "Realtech", 8) != 0
+		|| memcmp(firmware + firmwareSize - 4, kExtension, 4) != 0) {
+		return B_BAD_DATA;
+	}
+
+	// the project ID in the extension section, read backwards
+	int32 projectID = -1;
+	const uint8* position = firmware + firmwareSize - 4;
+	while (position >= firmware + 14 + 3) {
+		uint8 opcode = *--position;
+		uint8 length = *--position;
+		uint8 data = *--position;
+		if (opcode == 0xff || length == 0)
+			break;
+		if (opcode == 0 && length == 1) {
+			projectID = data;
+			break;
+		}
+		position -= length;
+	}
+	if (projectID != RTL_PROJECT_8723B) {
+		LOG("firmware is for project %" B_PRId32 ", not the RTL8723B\n",
+			projectID);
+		return B_BAD_DATA;
+	}
+
+	uint32 version = le32(firmware + 8);
+	uint16 count = le16(firmware + 12);
+	if (14 + 8 * (size_t)count > firmwareSize)
+		return B_BAD_DATA;
+
+	for (uint16 i = 0; i < count; i++) {
+		if (le16(firmware + 14 + 2 * i) != romVersion + 1)
+			continue;
+
+		uint16 length = le16(firmware + 14 + 2 * count + 2 * i);
+		uint32 offset = le32(firmware + 14 + 4 * count + 4 * i);
+		if (length < 4 || offset > firmwareSize
+			|| length > firmwareSize - offset) {
+			return B_BAD_DATA;
+		}
+
+		uint8* patch = (uint8*)malloc(length + configSize);
+		if (patch == NULL)
+			return B_NO_MEMORY;
+		memcpy(patch, firmware + offset, length);
+		memcpy(patch + length - 4, firmware + 8, 4);
+		memcpy(patch + length, config, configSize);
+
+		LOG("patch version %#" B_PRIx32 " for chip %u: %u bytes, with %"
+			B_PRIuSIZE " bytes of configuration\n", version, romVersion + 1,
+			length, configSize);
+		*_patch = patch;
+		*_patchSize = length + configSize;
+		return B_OK;
+	}
+
+	LOG("firmware has no patch for chip %u\n", romVersion + 1);
+	return B_BAD_DATA;
+}
+
+
+static status_t
+rtl_download(h5rtl* device, const uint8* patch, size_t size)
+{
+	size_t count = (size + RTL_FRAGMENT - 1) / RTL_FRAGMENT;
+	for (size_t i = 0; i < count; i++) {
+		uint8 fragment[1 + RTL_FRAGMENT];
+		size_t length = i + 1 < count ? RTL_FRAGMENT : size - i * RTL_FRAGMENT;
+
+		// indices run 0 to 0x7f, then 1 to 0x7f again; bit 7 marks the last
+		fragment[0] = i > 0x7f ? (i & 0x7f) + 1 : i;
+		if (i + 1 == count)
+			fragment[0] |= 0x80;
+		memcpy(fragment + 1, patch + i * RTL_FRAGMENT, length);
+
+		uint8 reply[8];
+		size_t replyLength = sizeof(reply);
+		status_t status = hci_command(device, RTL_DOWNLOAD, fragment,
+			1 + length, reply, &replyLength);
+		if (status == B_OK && (replyLength < 1 || reply[0] != 0))
+			status = B_ERROR;
+		if (status != B_OK) {
+			LOG("download of fragment %" B_PRIuSIZE " of %" B_PRIuSIZE
+				" failed: %s\n", i, count, strerror(status));
+			return status;
+		}
+	}
+	return B_OK;
+}
+
+
+/*!	Loads the patch: first the controller and then the UART go to the baud
+	rate of the configuration, then the patch is downloaded.
+*/
+static status_t
+rtl_setup(h5rtl* device, uint8 romVersion)
+{
+	uint8* firmware = NULL;
+	uint8* config = NULL;
+	uint8* patch = NULL;
+	size_t firmwareSize, configSize, patchSize;
+
+	status_t status = read_firmware(RTL_FIRMWARE, &firmware, &firmwareSize);
+	if (status == B_OK)
+		status = read_firmware(RTL_CONFIG, &config, &configSize);
+	if (status != B_OK) {
+		LOG("cannot read %s and %s: %s\n", RTL_FIRMWARE, RTL_CONFIG,
+			strerror(status));
+	}
+	if (status == B_OK) {
+		status = rtl_build_patch(firmware, firmwareSize, config, configSize,
+			romVersion, &patch, &patchSize);
+	}
+
+	uint32 baudCode = 0;
+	bool flowControl = false;
+	uint32 baudRate = 0;
+	if (status == B_OK
+		&& rtl_uart_config(config, configSize, &baudCode, &flowControl)) {
+		baudRate = rtl_baud_rate(baudCode);
+	}
+	// the 48 MHz UART clock only divides some rates closely enough
+	if (baudRate != 0) {
+		uint32 divisor = (UART_CLOCK + 8 * baudRate) / (16 * baudRate);
+		if (divisor == 0 || (UART_CLOCK / (16 * divisor)) / (baudRate / 100)
+				< 98 || (UART_CLOCK / (16 * divisor)) / (baudRate / 100)
+				> 102) {
+			LOG("cannot make %" B_PRIu32 " baud, staying at %" B_PRIu32 "\n",
+				baudRate, device->baudRate);
+			baudRate = 0;
+		}
+	}
+
+	if (status == B_OK && baudRate != 0 && baudRate != device->baudRate) {
+		uint8 code[4] = { (uint8)baudCode, (uint8)(baudCode >> 8),
+			(uint8)(baudCode >> 16), (uint8)(baudCode >> 24) };
+		uint8 reply[8];
+		size_t replyLength = sizeof(reply);
+		status = hci_command(device, RTL_SET_BAUD_RATE, code, sizeof(code),
+			reply, &replyLength);
+		if (status == B_OK) {
+			snooze(100000);
+			{
+				MutexLocker txLocker(device->txLock);
+				device->baudRate = baudRate;
+				uart_set_line(device, baudRate, device->evenParity);
+				uint32 mcr = MCR_DTR | MCR_RTS | MCR_OUT2;
+				if (flowControl)
+					mcr |= MCR_AUTO_FLOW;
+				write_reg(device, UART_MCR, mcr);
+			}
+			LOG("flow control %s\n", flowControl ? "on" : "off");
+		} else
+			LOG("setting %" B_PRIu32 " baud: %s\n", baudRate, strerror(status));
+	}
+
+	if (status == B_OK) {
+		bigtime_t start = system_time();
+		status = rtl_download(device, patch, patchSize);
+		if (status == B_OK) {
+			LOG("patch loaded in %" B_PRIdBIGTIME " ms\n",
+				(system_time() - start) / 1000);
+		}
+	}
+
+	free(patch);
+	free(config);
+	free(firmware);
+	return status;
+}
+
+
 static status_t
 setup_thread(void* data)
 {
@@ -659,15 +1049,6 @@ setup_thread(void* data)
 	power_cycle(device);
 
 	status_t status = h5_link_up(device);
-	if (status != B_OK && device->evenParity) {
-		LOG("no answer with even parity (%" B_PRIu32 " bytes received, %"
-			B_PRIu32 " line errors); trying without\n", device->rxTotal,
-			device->rxErrors);
-		device->evenParity = false;
-		uart_set_line(device, device->baudRate, false);
-		power_cycle(device);
-		status = h5_link_up(device);
-	}
 	if (status != B_OK) {
 		LOG("no H5 link: %" B_PRIu32 " bytes received, %" B_PRIu32
 			" line errors, %" B_PRIu32 " lost\n", device->rxTotal,
@@ -677,31 +1058,58 @@ setup_thread(void* data)
 
 	uint8 reply[64];
 	size_t replyLength = sizeof(reply);
-	status = hci_command(device, HCI_RESET, NULL, 0, reply, &replyLength);
-	LOG("HCI Reset: %s, status %#x\n", strerror(status),
-		status == B_OK && replyLength > 0 ? reply[0] : 0xff);
+	status = hci_command(device, HCI_READ_LOCAL_VERSION, NULL, 0, reply,
+		&replyLength);
+	if (status != B_OK || replyLength < 9
+		|| (reply[7] | (reply[8] << 8)) != RTL_LMP_8723B) {
+		LOG("not an RTL8723B: %s\n", strerror(status));
+		return B_DEVICE_NOT_FOUND;
+	}
+	LOG("HCI version %u revision %#x, LMP version %u subversion %#x\n",
+		reply[1], reply[2] | (reply[3] << 8), reply[4],
+		reply[7] | (reply[8] << 8));
+
+	replyLength = sizeof(reply);
+	status = hci_command(device, RTL_READ_ROM_VERSION, NULL, 0, reply,
+		&replyLength);
+	if (status != B_OK || replyLength < 2 || reply[0] != 0) {
+		LOG("Read ROM Version: %s\n", strerror(status));
+		return B_ERROR;
+	}
+	LOG("ROM version %u\n", reply[1]);
+
+	status = rtl_setup(device, reply[1]);
+	if (status != B_OK)
+		return status;
+
+	// give the patch time to start before the next command
+	snooze(50000);
 
 	replyLength = sizeof(reply);
 	status = hci_command(device, HCI_READ_LOCAL_VERSION, NULL, 0, reply,
 		&replyLength);
 	if (status == B_OK && replyLength >= 9) {
-		LOG("HCI version %u revision %#x, LMP version %u subversion %#x, "
-			"manufacturer %#x\n", reply[1], reply[2] | (reply[3] << 8),
-			reply[4], reply[7] | (reply[8] << 8), reply[5] | (reply[6] << 8));
+		LOG("patched: HCI revision %#x, LMP subversion %#x\n",
+			reply[2] | (reply[3] << 8), reply[7] | (reply[8] << 8));
 	} else
-		LOG("Read Local Version: %s\n", strerror(status));
+		LOG("Read Local Version after the patch: %s\n", strerror(status));
 
 	replyLength = sizeof(reply);
-	status = hci_command(device, RTL_READ_ROM_VERSION, NULL, 0, reply,
+	status = hci_command(device, HCI_READ_BD_ADDR, NULL, 0, reply,
 		&replyLength);
-	if (status == B_OK && replyLength >= 2)
-		LOG("ROM version %u (status %#x)\n", reply[1], reply[0]);
-	else
-		LOG("Read ROM Version: %s\n", strerror(status));
+	if (status == B_OK && replyLength >= 7) {
+		LOG("address %02x:%02x:%02x:%02x:%02x:%02x\n", reply[6], reply[5],
+			reply[4], reply[3], reply[2], reply[1]);
+	}
 
 	LOG("%" B_PRIu32 " bytes received, %" B_PRIu32 " line errors, %" B_PRIu32
 		" lost\n", device->rxTotal, device->rxErrors, device->rxLost);
-	return B_OK;
+
+	device->ready = true;
+	status = sDeviceManager->publish_device(device->node, H5RTL_PUBLISH_PATH,
+		H5RTL_DEVICE_MODULE_NAME);
+	LOG("publishing %s: %s\n", H5RTL_PUBLISH_PATH, strerror(status));
+	return status;
 }
 
 
@@ -770,6 +1178,185 @@ collect_uart_resources(acpi_resource* resource, void* context)
 }
 
 
+//	#pragma mark - HCI transport
+
+
+/*!	Sends a command or ACL packet that came from the HCI layer. */
+static status_t
+send_buffer(hci_id id, net_buffer* buffer, uint8 type)
+{
+	h5rtl* device = sDevice;
+	status_t status = B_ERROR;
+	if (device != NULL && device->up && id == device->hciId
+		&& buffer->size <= 1024) {
+		uint8 packet[1024];
+		status = sBufferModule->read(buffer, 0, packet, buffer->size);
+		if (status == B_OK)
+			status = h5_send_reliable(device, type, packet, buffer->size);
+	}
+	sBufferModule->free(buffer);
+	return status;
+}
+
+
+static status_t
+send_command(hci_id id, net_buffer* buffer)
+{
+	return send_buffer(id, buffer, H5_COMMAND);
+}
+
+
+static status_t
+send_acl(hci_id id, net_buffer* buffer)
+{
+	return send_buffer(id, buffer, H5_ACL);
+}
+
+
+static status_t
+send_sco(hci_id id, net_buffer* buffer)
+{
+	// shortcut: no SCO (voice) yet, add it with a headset
+	sBufferModule->free(buffer);
+	return B_NOT_SUPPORTED;
+}
+
+
+//	#pragma mark - device module
+
+
+static status_t
+h5rtl_init_device(void* driverCookie, void** _deviceCookie)
+{
+	*_deviceCookie = driverCookie;
+	return B_OK;
+}
+
+
+static void
+h5rtl_uninit_device(void* deviceCookie)
+{
+}
+
+
+/*!	bluetooth_server opens the device; the first open registers it with the
+	HCI layer, as h2generic does.
+*/
+static status_t
+h5rtl_open(void* deviceCookie, const char* path, int openMode, void** _cookie)
+{
+	h5rtl* device = (h5rtl*)deviceCookie;
+	if (!device->ready)
+		return B_NOT_ALLOWED;
+
+	MutexLocker locker(device->lock);
+	if (device->openCount == 0) {
+		if (sHci == NULL
+			&& get_module(BT_HCI_MODULE_NAME, (module_info**)&sHci) != B_OK) {
+			sHci = NULL;
+			return B_ERROR;
+		}
+		if (sBufferModule == NULL
+			&& get_module(NET_BUFFER_MODULE_NAME,
+				(module_info**)&sBufferModule) != B_OK) {
+			sBufferModule = NULL;
+			return B_ERROR;
+		}
+
+		device->hooks.SendCommand = send_command;
+		device->hooks.SendACL = send_acl;
+		device->hooks.SendSCO = send_sco;
+		device->hooks.SendESCO = send_sco;
+		device->hooks.DeliverStatistics = NULL;
+		device->hooks.kind = H5;
+
+		bluetooth_device* bluetoothDevice;
+		status_t status = sHci->RegisterDriver(&device->hooks,
+			&bluetoothDevice);
+		if (status != B_OK)
+			return status;
+		device->hciId = bluetoothDevice->index;
+		sDevice = device;
+		LOG("registered as HCI device %" B_PRId32 "\n", device->hciId);
+	}
+	device->openCount++;
+	*_cookie = device;
+	return B_OK;
+}
+
+
+static status_t
+h5rtl_close(void* cookie)
+{
+	return B_OK;
+}
+
+
+static status_t
+h5rtl_free(void* cookie)
+{
+	h5rtl* device = (h5rtl*)cookie;
+	MutexLocker locker(device->lock);
+	if (--device->openCount == 0) {
+		device->up = false;
+		sDevice = NULL;
+		sHci->UnregisterDriver(device->hciId);
+	}
+	return B_OK;
+}
+
+
+static status_t
+h5rtl_read(void* cookie, off_t position, void* buffer, size_t* _length)
+{
+	*_length = 0;
+	return B_NOT_ALLOWED;
+}
+
+
+static status_t
+h5rtl_write(void* cookie, off_t position, const void* buffer,
+	size_t* _length)
+{
+	*_length = 0;
+	return B_NOT_ALLOWED;
+}
+
+
+static status_t
+h5rtl_control(void* cookie, uint32 op, void* buffer, size_t length)
+{
+	h5rtl* device = (h5rtl*)cookie;
+
+	if (!IS_USER_ADDRESS(buffer))
+		return B_BAD_ADDRESS;
+
+	switch (op) {
+		case ISSUE_BT_COMMAND:
+		{
+			uint8 command[3 + 255];
+			if (length < 3 || length > sizeof(command))
+				return B_BAD_VALUE;
+			if (user_memcpy(command, buffer, length) != B_OK)
+				return B_BAD_ADDRESS;
+			return h5_send_reliable(device, H5_COMMAND, command, length);
+		}
+
+		case GET_HCI_ID:
+			return user_memcpy(buffer, &device->hciId, sizeof(hci_id));
+
+		case BT_UP:
+		{
+			MutexLocker locker(device->lock);
+			device->up = true;
+			return B_OK;
+		}
+	}
+
+	return B_DEV_INVALID_IOCTL;
+}
+
+
 //	#pragma mark - driver module
 
 
@@ -834,6 +1421,7 @@ free_device(h5rtl* device)
 		put_module(B_ACPI_MODULE_NAME);
 	mutex_destroy(&device->lock);
 	mutex_destroy(&device->txLock);
+	mutex_destroy(&device->sendLock);
 	delete device;
 }
 
@@ -853,6 +1441,7 @@ h5rtl_init_driver(device_node* node, void** _driverCookie)
 	B_INITIALIZE_SPINLOCK(&device->rxLock);
 	mutex_init(&device->lock, "h5rtl");
 	mutex_init(&device->txLock, "h5rtl transmit");
+	mutex_init(&device->sendLock, "h5rtl send");
 	device->changed.Init(device, "h5rtl");
 	device->rxSem = create_sem(0, "h5rtl receive");
 
@@ -963,6 +1552,30 @@ h5rtl_uninit_driver(void* driverCookie)
 }
 
 
+static device_module_info sH5rtlDeviceModule = {
+	{
+		H5RTL_DEVICE_MODULE_NAME,
+		0,
+		NULL
+	},
+
+	h5rtl_init_device,
+	h5rtl_uninit_device,
+	NULL,	// remove
+
+	h5rtl_open,
+	h5rtl_close,
+	h5rtl_free,
+	h5rtl_read,
+	h5rtl_write,
+	NULL,	// io
+	h5rtl_control,
+
+	NULL,	// select
+	NULL	// deselect
+};
+
+
 static driver_module_info sH5rtlDriverModule = {
 	{
 		H5RTL_DRIVER_MODULE_NAME,
@@ -988,5 +1601,6 @@ module_dependency module_dependencies[] = {
 
 module_info* modules[] = {
 	(module_info*)&sH5rtlDriverModule,
+	(module_info*)&sH5rtlDeviceModule,
 	NULL
 };
