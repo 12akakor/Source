@@ -62,7 +62,7 @@ AddFilesToHaikuImage home config settings kernel drivers
 # test: QOI and JPEG XL translator samples, see .github/x270/translators
 local translatorTestFiles = test-translators.sh expected.txt
 	ref-rgba.png ref-rgb.png ref-grey.png
-	rgba.qoi rgb.qoi dot.qoi cut.qoi fuzz-qoi.tar
+	rgba.qoi rgb.qoi dot.qoi wide.qoi cut.qoi fuzz-qoi.tar grey8.bits
 	rgba.jxl rgb.jxl grey.jxl box.jxl lossy.jxl cut.jxl fuzz-jxl.tar
 	icc-lossy.jxl ;
 SEARCH on <translator-test>$(translatorTestFiles)

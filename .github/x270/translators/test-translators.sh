@@ -36,7 +36,7 @@ for f in /boot/system/lib/libjxl.so.0.6 /boot/system/add-ons/Translators/QOITran
 done
 
 # --- reading: every lossless sample decodes to exactly the right pixels --
-for sample in rgba.qoi rgb.qoi dot.qoi rgba.jxl rgb.jxl grey.jxl box.jxl; do
+for sample in rgba.qoi rgb.qoi dot.qoi wide.qoi rgba.jxl rgb.jxl grey.jxl box.jxl; do
 	if decodes_to "$sample" "$(expected "$sample")"; then
 		pass "read $sample"
 	else
@@ -90,12 +90,32 @@ fuzz_run() {	# tar-file count attacks: the first <attacks> files must be refused
 		&& pass "fuzz: $2 damaged files from $1, no crash, hang or oversized image" \
 		|| bad "fuzz: $2 damaged files from $1, no crash, hang or oversized image"
 }
-fuzz_run fuzz-qoi.tar 2000 5
+fuzz_run fuzz-qoi.tar 2000 8
 fuzz_run fuzz-jxl.tar 1000 3
 for f in rgba.qoi rgba.jxl; do
 	decodes_to $f "$(expected $f)" \
 		&& pass "read $f after the fuzz runs" || bad "read $f after the fuzz runs"
 done
+
+# --- QOI review of #1482 -------------------------------------------------
+# the widest image goes back to QOI and reads back the same
+if translate wide.qoi "$work/wide.bits" bits >/dev/null 2>&1 \
+	&& translate "$work/wide.bits" "$work/wide-again.qoi" image/qoi >/dev/null 2>&1 \
+	&& decodes_to "$work/wide-again.qoi" "$(expected wide.qoi)"; then
+	pass "write wide.qoi (65536 x 2) again and read it back"
+else
+	bad "write wide.qoi (65536 x 2) again and read it back"
+fi
+# a B_GRAY8 bitmap is refused as "no translator", not as a general error
+if [ ! -e grey8.bits ]; then
+	bad "refuse a B_GRAY8 bitmap for QOI (grey8.bits is missing)"
+elif translate grey8.bits "$work/grey8.qoi" image/qoi >"$work/translate.log" 2>&1; then
+	bad "refuse a B_GRAY8 bitmap for QOI"
+elif grep -q "General system error" "$work/translate.log"; then
+	bad "refuse a B_GRAY8 bitmap for QOI with B_NO_TRANSLATOR ($(cat "$work/translate.log"))"
+else
+	pass "refuse a B_GRAY8 bitmap for QOI with B_NO_TRANSLATOR ($(cat "$work/translate.log"))"
+fi
 
 # --- the MIME database recognises both types by content -----------------
 for pair in rgba.qoi:image/qoi rgb.jxl:image/jxl box.jxl:image/jxl; do
