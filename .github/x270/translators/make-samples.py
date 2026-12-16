@@ -112,6 +112,15 @@ dot = Image.new("RGBA", (1, 1), (254, 255, 0, 255))
 with open(os.path.join(out, "dot.qoi"), "wb") as f:
     f.write(qoi_encode(dot))
 expect("dot.qoi", dot)
+# the widest image the translator accepts (TranslatorBitmap bounds are floats)
+wide = picture("RGBA", 65536, 2)
+with open(os.path.join(out, "wide.qoi"), "wb") as f:
+    f.write(qoi_encode(wide))
+expect("wide.qoi", wide)
+# a B_GRAY8 bitmap, which QOI cannot store
+with open(os.path.join(out, "grey8.bits"), "wb") as f:
+    f.write(struct.pack(">I4fIII", 0x62697473, 0, 0, 3, 3, 4, 0x0002, 16)
+        + bytes(range(16)))
 with open(os.path.join(out, "rgba.qoi"), "rb") as f:
     whole = f.read()
 with open(os.path.join(out, "cut.qoi"), "wb") as f:
@@ -227,6 +236,10 @@ fuzz = [
     header(0xffffffff, 0xffffffff) + end,
     header(0, 0) + end,
     header(1, 0) + end,
+    # within the pixel limit, but wider or higher than a bitmap can be
+    header(1 << 25, 1) + end,
+    header(65537, 1) + end,
+    header(1, 65537) + end,
     # just within the limit, no pixel data: decoded, bounded (not checked)
     header(8192, 8192) + end,
 ]
