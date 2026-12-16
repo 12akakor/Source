@@ -296,7 +296,7 @@ stress_persist() {	# tag
 
 rm -rf "$work"; mkdir -p "$work"
 echo "exfat: boot volume has $(( $(free_bytes "$here") / 1048576 )) MB free"
-for i in read small big damaged; do
+for i in read small big damaged loop; do
 	gzip -dc $i.img.gz > "$work/$i.img" || bad "unpack $i.img"
 done
 
@@ -385,6 +385,22 @@ if mountvolume RKEXFATCI 2>/dev/null && [ -d /RKEXFATCI ]; then
 		| xargs -0 sha256sum > MANIFEST)
 	sync
 	mountvolume -u RKEXFATCI && echo "exfat: ci disk unmounted"
+fi
+
+# a FAT chain that loops back: reading the file fails, the others read fine
+if device=$(mount_image "$work/loop.img" /tmp/ex-loop); then
+	if timeout -s KILL 60 cat /tmp/ex-loop/fragmented > "$work/loop.out" 2>/dev/null; then
+		bad "loop: reading a file whose FAT chain loops fails (read $(stat -c %s "$work/loop.out") bytes)"
+	else
+		pass "loop: reading a file whose FAT chain loops fails"
+	fi
+	(cd /tmp/ex-loop && grep -v ' \./fragmented$' SHA256SUMS \
+		| sha256sum --quiet -c -) \
+		&& pass "loop: the other files read correctly" \
+		|| bad "loop: the other files read correctly"
+	unmount_image /tmp/ex-loop "$device"
+else
+	bad "loop: mount loop.img"
 fi
 
 # a damaged image: errors are fine, a crash or hang is not
