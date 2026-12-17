@@ -64,8 +64,7 @@ static const uint32 kNumDefaultSettings
 
 
 QOITranslator::QOITranslator()
-	:
-	BaseTranslator(B_TRANSLATE("QOI images"),
+	: BaseTranslator(B_TRANSLATE("QOI images"),
 		B_TRANSLATE("QOI image translator"), QOI_TRANSLATOR_VERSION,
 		sInputFormats, kNumInputFormats, sOutputFormats, kNumOutputFormats,
 		"QOITranslator_Settings", sDefaultSettings, kNumDefaultSettings,
@@ -107,8 +106,7 @@ QOITranslator::DerivedIdentify(BPositionIO* source,
 
 
 static status_t
-write_bitmap(uint8* bits, uint32 width, uint32 height, bool headerOnly,
-	bool dataOnly, BPositionIO* target)
+write_bitmap(uint8* bits, uint32 width, uint32 height, BPositionIO* target)
 {
 	TranslatorBitmap header;
 	header.magic = B_TRANSLATOR_BITMAP;
@@ -129,11 +127,9 @@ write_bitmap(uint8* bits, uint32 width, uint32 height, bool headerOnly,
 	swap_data(B_UINT32_TYPE, &header.dataSize, sizeof(uint32),
 		B_SWAP_HOST_TO_BENDIAN);
 
-	if (!dataOnly
-		&& target->Write(&header, sizeof(header)) != (ssize_t)sizeof(header)) {
+	if (target->Write(&header, sizeof(header)) != (ssize_t)sizeof(header))
 		return B_ERROR;
-	}
-	if (!headerOnly && target->Write(bits, dataSize) != (ssize_t)dataSize)
+	if (target->Write(bits, dataSize) != (ssize_t)dataSize)
 		return B_ERROR;
 	return B_OK;
 }
@@ -141,7 +137,7 @@ write_bitmap(uint8* bits, uint32 width, uint32 height, bool headerOnly,
 
 status_t
 QOITranslator::DerivedTranslate(BPositionIO* source,
-	const translator_info* info, BMessage* ioExtension, uint32 outType,
+	const translator_info* info, BMessage* /*ioExtension*/, uint32 outType,
 	BPositionIO* target, int32 /*baseType*/)
 {
 	if (outType == 0)
@@ -166,16 +162,6 @@ QOITranslator::DerivedTranslate(BPositionIO* source,
 			|| (uint64)width * height > kMaxPixels) {
 			return B_ERROR;
 		}
-
-		bool headerOnly = false;
-		bool dataOnly = false;
-		if (ioExtension != NULL) {
-			ioExtension->FindBool(B_TRANSLATOR_EXT_HEADER_ONLY, &headerOnly);
-			ioExtension->FindBool(B_TRANSLATOR_EXT_DATA_ONLY, &dataOnly);
-		}
-		if (headerOnly)
-			return write_bitmap(NULL, width, height, true, dataOnly, target);
-
 		source->Seek(0, SEEK_SET);
 
 		uint8* buffer = new (std::nothrow) uint8[fileSize];
@@ -212,8 +198,8 @@ QOITranslator::DerivedTranslate(BPositionIO* source,
 			pixels[i * 4 + 2] = red;
 		}
 
-		status_t result = write_bitmap(pixels, desc.width, desc.height, false,
-			dataOnly, target);
+		status_t result = write_bitmap(pixels, desc.width, desc.height,
+			target);
 		free(decoded);
 		return result;
 	}
@@ -249,35 +235,38 @@ QOITranslator::DerivedTranslate(BPositionIO* source,
 			|| (uint64)width * height > kMaxPixels) {
 			return B_ERROR;
 		}
-		// rowBytes is only used to skip the padding, so a large value in the
-		// header makes nothing allocate
-		size_t usedBytes = (size_t)width * 4;
-		if (header.rowBytes < usedBytes
-			|| (uint64)header.rowBytes * height > header.dataSize) {
+		size_t rowBytes = header.rowBytes;
+		if (rowBytes < (size_t)width * 4
+			|| (uint64)rowBytes * height > header.dataSize) {
 			return B_ERROR;
 		}
-		off_t padding = header.rowBytes - usedBytes;
 
-		uint8* rgba = (uint8*)malloc(usedBytes * height);
-		if (rgba == NULL)
+		size_t dataSize = rowBytes * height;
+		uint8* srcData = new (std::nothrow) uint8[dataSize];
+		if (srcData == NULL)
 			return B_NO_MEMORY;
+		if (source->Read(srcData, dataSize) != (ssize_t)dataSize) {
+			delete[] srcData;
+			return B_ERROR;
+		}
+
+		size_t pixelsSize = (size_t)width * height * 4;
+		uint8* rgba = (uint8*)malloc(pixelsSize);
+		if (rgba == NULL) {
+			delete[] srcData;
+			return B_NO_MEMORY;
+		}
 		for (int32 y = 0; y < height; y++) {
-			uint8* row = rgba + y * usedBytes;
-			if (source->Read(row, usedBytes) != (ssize_t)usedBytes
-				|| (padding > 0 && y + 1 < height
-					&& source->Seek(padding, SEEK_CUR) < 0)) {
-				free(rgba);
-				return B_ERROR;
-			}
-			// B_RGBA32 (BGRA in memory) to RGBA, in place
+			uint8* row = srcData + y * rowBytes;
+			uint8* dst = rgba + y * (size_t)width * 4;
 			for (int32 x = 0; x < width; x++) {
-				uint8 blue = row[x * 4];
-				row[x * 4] = row[x * 4 + 2];
-				row[x * 4 + 2] = blue;
-				if (!hasAlpha)
-					row[x * 4 + 3] = 255;
+				dst[x * 4 + 0] = row[x * 4 + 2];
+				dst[x * 4 + 1] = row[x * 4 + 1];
+				dst[x * 4 + 2] = row[x * 4 + 0];
+				dst[x * 4 + 3] = hasAlpha ? row[x * 4 + 3] : 255;
 			}
 		}
+		delete[] srcData;
 
 		qoi_desc desc;
 		desc.width = (unsigned int)width;
