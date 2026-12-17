@@ -117,6 +117,32 @@ else
 	pass "refuse a B_GRAY8 bitmap for QOI with B_NO_TRANSLATOR ($(cat "$work/translate.log"))"
 fi
 
+# --- QOI review of #1482, second round ----------------------------------
+# a bitmap with row padding, and one whose header claims rowBytes and
+# dataSize of 4 GiB - 1 for a single pixel: written as QOI, read back
+for f in padded.bits huge-rows.bits; do
+	rm -f "$work/$f.qoi"
+	if translate $f "$work/$f.qoi" image/qoi >"$work/translate.log" 2>&1 \
+		&& decodes_to "$work/$f.qoi" "$(expected $f)"; then
+		pass "write $f as QOI and read it back"
+	else
+		bad "write $f as QOI and read it back ($(cat "$work/translate.log"))"
+	fi
+done
+# B_TRANSLATOR_EXT_HEADER_ONLY and _DATA_ONLY give the two parts of the
+# full bitmap
+for f in rgba.qoi rgba.jxl; do
+	if ./translator-ext-test $f "$work/full.bits" "$work/header.bits" \
+			"$work/data.bits" >"$work/ext.log" 2>&1 \
+		&& [ "$(stat -c %s "$work/header.bits")" = 32 ] \
+		&& head -c 32 "$work/full.bits" | cmp -s - "$work/header.bits" \
+		&& tail -c +33 "$work/full.bits" | cmp -s - "$work/data.bits"; then
+		pass "$f: header only and data only"
+	else
+		bad "$f: header only and data only ($(cat "$work/ext.log"), sizes $(stat -c %s "$work"/full.bits "$work"/header.bits "$work"/data.bits 2>/dev/null | tr '\n' ' '))"
+	fi
+done
+
 # --- the MIME database recognises both types by content -----------------
 for pair in rgba.qoi:image/qoi rgb.jxl:image/jxl box.jxl:image/jxl; do
 	file=${pair%%:*}

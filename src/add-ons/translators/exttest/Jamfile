@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+
+SubDir HAIKU_TOP src add-ons translators exttest ;
+
+# test images only: B_TRANSLATOR_EXT_HEADER_ONLY and _DATA_ONLY check
+Application translator-ext-test : translator-ext-test.cpp
+	: be translation [ TargetLibsupc++ ] ;

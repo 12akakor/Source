@@ -121,6 +121,29 @@ expect("wide.qoi", wide)
 with open(os.path.join(out, "grey8.bits"), "wb") as f:
     f.write(struct.pack(">I4fIII", 0x62697473, 0, 0, 3, 3, 4, 0x0002, 16)
         + bytes(range(16)))
+# B_RGBA32 bitmaps to write as QOI: one with 12 bytes of padding per row,
+# and a 1 x 1 one whose header claims rowBytes and dataSize of 4 GiB - 1
+def bits_rgba(image, row_bytes, data_size):
+    width, height = image.size
+    body = bytearray()
+    for y in range(height):
+        row = bytearray()
+        for x in range(width):
+            r, g, b, a = image.getpixel((x, y))
+            row += bytes([b, g, r, a])
+        body += row + b"\x5a" * (row_bytes - len(row))
+    return struct.pack(">I4fIII", 0x62697473, 0, 0, width - 1, height - 1,
+        row_bytes, 0x2008, data_size) + bytes(body[:data_size])
+padded = picture("RGBA", 5, 3)
+with open(os.path.join(out, "padded.bits"), "wb") as f:
+    f.write(bits_rgba(padded, 5 * 4 + 12, (5 * 4 + 12) * 3))
+expect("padded.bits", padded)
+huge = picture("RGBA", 1, 1)
+with open(os.path.join(out, "huge-rows.bits"), "wb") as f:
+    f.write(bits_rgba(huge, 4, 4)[:20]
+        + struct.pack(">III", 0xffffffff, 0x2008, 0xffffffff)
+        + bits_rgba(huge, 4, 4)[32:])
+expect("huge-rows.bits", huge)
 with open(os.path.join(out, "rgba.qoi"), "rb") as f:
     whole = f.read()
 with open(os.path.join(out, "cut.qoi"), "wb") as f:

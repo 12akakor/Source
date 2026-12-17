@@ -63,12 +63,14 @@ AddFilesToHaikuImage home config settings kernel drivers
 local translatorTestFiles = test-translators.sh expected.txt
 	ref-rgba.png ref-rgb.png ref-grey.png
 	rgba.qoi rgb.qoi dot.qoi wide.qoi cut.qoi fuzz-qoi.tar grey8.bits
+	padded.bits huge-rows.bits
 	rgba.jxl rgb.jxl grey.jxl box.jxl lossy.jxl cut.jxl fuzz-jxl.tar
 	icc-lossy.jxl ;
 SEARCH on <translator-test>$(translatorTestFiles)
 	= [ FDirName $(HAIKU_TOP) .github x270 translators out ] ;
 AddFilesToHaikuImage home tests translators
 	: <translator-test>$(translatorTestFiles) ;
+AddFilesToHaikuImage home tests translators : translator-ext-test ;
 
 # import what is shared by all images
 include [ FDirName $(HAIKU_BUILD_RULES_DIR) images definitions common-tail ] ;
