@@ -171,7 +171,7 @@ done
 
 # --- lossy files, compared on the runner: one with an ICC profile must come
 # out as sRGB (not linear, which is far too dark)
-for name in icc-lossy lossy; do
+for name in icc-lossy lossy premul straight; do
 	translate $name.jxl "$work/decoded-$name.bits" bits >/dev/null 2>&1 \
 		&& pass "read $name.jxl" || bad "read $name.jxl"
 done

@@ -65,6 +65,7 @@ local translatorTestFiles = test-translators.sh expected.txt
 	rgba.qoi rgb.qoi dot.qoi wide.qoi cut.qoi fuzz-qoi.tar grey8.bits
 	padded.bits huge-rows.bits
 	rgba.jxl rgb.jxl grey.jxl box.jxl lossy.jxl cut.jxl fuzz-jxl.tar
+	premul.jxl straight.jxl
 	icc-lossy.jxl ;
 SEARCH on <translator-test>$(translatorTestFiles)
 	= [ FDirName $(HAIKU_TOP) .github x270 translators out ] ;

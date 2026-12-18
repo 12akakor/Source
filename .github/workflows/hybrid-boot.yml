@@ -514,6 +514,35 @@ jobs:
                   ok, detail = False, str(error)
               print("%s %s.jxl decodes close to the sRGB original (%s)" % ("OK" if ok else "FAIL", name, detail))
               failed |= not ok
+          # alpha: premultiplied files must come out as straight alpha, like the
+          # conformance reference; colour compared where alpha >= 32
+          def bits_rgba(path):
+              data = open(path, "rb").read()
+              magic, left, top, right, bottom, row_bytes, colors, size = struct.unpack(">I4fIII", data[:32])
+              width, height = int(right - left + 1), int(bottom - top + 1)
+              body = data[32:]
+              pixels = []
+              for y in range(height):
+                  for x in range(width):
+                      b, g, r, a = body[y * row_bytes + x * 4:y * row_bytes + x * 4 + 4]
+                      pixels.append((r, g, b, a))
+              return (width, height), pixels
+          for name in ("premul", "straight"):
+              try:
+                  size, got = bits_rgba(os.path.join(written, "decoded-%s.bits" % name))
+                  want = Image.open(os.path.join(ref, "ref-%s.png" % name)).convert("RGBA")
+                  colour, alpha = [], []
+                  for p, q in zip(got, want.getdata()):
+                      alpha.append(abs(p[3] - q[3]))
+                      if q[3] >= 32:
+                          colour += [abs(p[i] - q[i]) for i in range(3)]
+                  mean = sum(colour) / len(colour)
+                  ok = size == want.size and mean <= 3 and max(alpha) <= 2
+                  detail = "colour mean %.2f, alpha max %d" % (mean, max(alpha))
+              except Exception as error:
+                  ok, detail = False, str(error)
+              print("%s %s.jxl decodes to the straight-alpha reference (%s)" % ("OK" if ok else "FAIL", name, detail))
+              failed |= not ok
           sys.exit(failed)
           PY
           else

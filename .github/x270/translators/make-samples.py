@@ -342,3 +342,19 @@ with tarfile.open(os.path.join(out, "fuzz-jxl.tar"), "w") as tar:
 with open(os.path.join(out, "expected.txt"), "w") as f:
     f.write("\n".join(expected) + "\n")
 print("\n".join(expected))
+
+
+# premultiplied and straight alpha: lossy 12-bit RGBA files from the JPEG XL
+# conformance suite (BSD-3-Clause), with their reference PNGs (straight alpha,
+# sRGB) for the runner to compare against
+import urllib.request
+conformance = ("https://raw.githubusercontent.com/libjxl/conformance/"
+    "b1d0f990b03e57bf6d137c365cd5dc8b470b9191/testcases/")
+for case, name in (("alpha_premultiplied", "premul"),
+        ("alpha_nonpremultiplied", "straight")):
+    for source, target in (("input.jxl", name + ".jxl"),
+            ("ref.png", "ref-" + name + ".png")):
+        with urllib.request.urlopen(conformance + case + "/" + source) as f:
+            data = f.read()
+        with open(os.path.join(out, target), "wb") as f:
+            f.write(data)
