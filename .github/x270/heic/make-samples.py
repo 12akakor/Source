@@ -156,6 +156,15 @@ alpha["refs"] = [(b"auxl", [1])]
 heif.write(os.path.join(out, "grid-alpha.heic"), [grid(128, 128)] + tiles
     + [alpha], 1)
 
+# a grid of 255 x 255 tiles that all point at one tile, for a 1 x 1 picture
+# (review of #1655): 6.6.2.3 lets only the last column and row reach past
+# the picture, so it must be refused at once, not decoded 65,025 times
+bomb = {"id": 1, "type": b"grid", "idat": True,
+    "data": struct.pack(">BBBBHH", 0, 0, 254, 254, 1, 1),
+    "props": [(b"ispe", struct.pack(">III", 0, 1, 1)), colr],
+    "refs": [(b"dimg", [tiles[0]["id"]] * (255 * 255))]}
+heif.write(os.path.join(out, "grid-bomb.heic"), [bomb, tiles[0]], 1)
+
 # --- damaged files for the stress run ----------------------------------------
 import io
 import random
@@ -196,7 +205,7 @@ open(os.path.join(out, "cut.heic"), "wb").write(whole[:len(whole) // 2])
 
 # --- references from libheif ------------------------------------------------
 names = sorted(n for n in os.listdir(out) if n.endswith(".heic")
-    and n != "cut.heic")
+    and n not in ("cut.heic", "grid-bomb.heic"))
 for name in names:
     run("heif-convert", os.path.join(out, name),
         os.path.join(out, name[:-5] + ".png"))
