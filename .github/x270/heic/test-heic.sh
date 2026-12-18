@@ -29,6 +29,20 @@ done
 translate cut.heic "$work/cut.bits" bits >/dev/null 2>&1 \
 	&& bad "refuse cut.heic" || pass "refuse cut.heic"
 
+start=$(date +%s)
+timeout -s KILL 20 translate grid-bomb.heic "$work/bomb.bits" bits \
+	>/dev/null 2>&1
+rc=$?
+elapsed=$(( $(date +%s) - start ))
+[ $rc = 255 -o $rc = 1 ] && [ $elapsed -le 5 ] \
+	&& pass "refuse grid-bomb.heic at once (${elapsed}s)" \
+	|| bad "refuse grid-bomb.heic at once (exit $rc after ${elapsed}s)"
+
+# the test in the tree (src/tests/add-ons/translators/heic)
+./HEICTranslatorTest > "$work/unit.log" 2>&1 && pass "HEICTranslatorTest" \
+	|| { bad "HEICTranslatorTest"; cat "$work/unit.log"; }
+cat "$work/unit.log"
+
 cp rgb.heic "$work/sniff-rgb"
 mimeset -F "$work/sniff-rgb"
 type=$(catattr -d BEOS:TYPE "$work/sniff-rgb" 2>/dev/null)
