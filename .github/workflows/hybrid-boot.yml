@@ -396,6 +396,66 @@ jobs:
             echo "::error::Kernel failed after the banner"; exit 1
           fi
 
+      # Test images only: boot the USB image with 4 CPUs; the UserBootscript
+      # runs /boot/home/tests/hwp/test-hwp.sh (PR #1538), whose output goes
+      # to the syslog and so to the serial port. QEMU has no HWP and no
+      # processor _OSC or _PDC, so this checks that the handshake runs, logs
+      # and leaves the system working under load; the X270 is the real test.
+      - name: HWP handshake test in the running system
+        timeout-minutes: 25
+        run: |
+          set -uo pipefail
+          sudo apt-get install -y -qq ovmf socat
+          USB="$(ls usb/*.img | head -1)"
+          ACCEL=tcg
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm && ACCEL=kvm
+          fi
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd vars64.fd
+          : > serial-hwp.log
+          qemu-system-x86_64 -machine q35 -cpu max -smp 4 -m 2048 \
+            -accel ${ACCEL} \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file=vars64.fd \
+            -drive file="${USB}",format=raw,if=ide,snapshot=on \
+            -display none -serial file:serial-hwp.log \
+            -monitor unix:mon.sock,server,nowait -no-reboot &
+          QEMU=$!
+          trap "kill ${QEMU} 2>/dev/null || true" EXIT
+
+          done_re='ALL TESTS PASSED|SOME TESTS FAILED|Kernel Debugging Land|^PANIC:'
+          elapsed=0
+          while ! grep -qaE "${done_re}" serial-hwp.log; do
+            if ! kill -0 "${QEMU}" 2>/dev/null; then
+              echo "::error::QEMU exited after ${elapsed}s"; break
+            fi
+            if [ ${elapsed} -ge 1200 ]; then
+              echo "::error::no test result after ${elapsed}s"; break
+            fi
+            # Enter picks "Try it out" in the first boot prompt
+            if grep -qa "app_server" serial-hwp.log; then
+              echo "sendkey ret" | socat - UNIX-CONNECT:mon.sock >/dev/null || true
+            fi
+            sleep 20
+            elapsed=$(( elapsed + 20 ))
+          done
+          sleep 5
+          kill "${QEMU}" 2>/dev/null; wait "${QEMU}" 2>/dev/null
+
+          result=0
+          grep -aE '^(OK|FAIL|INFO) |^  |^== |TESTS PASSED|TESTS FAILED|ACPI processor:|Intel P-States' \
+            serial-hwp.log | tee hwp-result.txt
+          grep -qa 'ALL TESTS PASSED' serial-hwp.log || result=1
+          {
+            echo "### HWP handshake test (after ${elapsed}s, ${ACCEL})"
+            echo '```'
+            cat hwp-result.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ $result != 0 ]; then
+            echo "::error::HWP handshake test failed"; tail -80 serial-hwp.log; exit 1
+          fi
+
       - name: Upload guest screenshots
         if: always()
         uses: actions/upload-artifact@v4
