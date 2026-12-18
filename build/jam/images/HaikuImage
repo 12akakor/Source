@@ -66,7 +66,10 @@ local heicTestFiles =
 SEARCH on <heic-test>$(heicTestFiles)
 	= [ FDirName $(HAIKU_TOP) .github x270 heic out ] ;
 AddFilesToHaikuImage home tests heic : <heic-test>$(heicTestFiles) ;
-AddFilesToHaikuImage home tests heic : HEICTranslatorTest ;
+# built with the translator, so not for gcc 2
+if $(TARGET_CC_IS_LEGACY_GCC_$(TARGET_PACKAGING_ARCH)) != 1 {
+	AddFilesToHaikuImage home tests heic : HEICTranslatorTest ;
+}
 
 # import what is shared by all images
 include [ FDirName $(HAIKU_BUILD_RULES_DIR) images definitions common-tail ] ;
