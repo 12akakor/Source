@@ -203,6 +203,45 @@ with tarfile.open(os.path.join(out, "fuzz-heic.tar"), "w") as tar:
 whole = open(os.path.join(out, "grid.heic"), "rb").read()
 open(os.path.join(out, "cut.heic"), "wb").write(whole[:len(whole) // 2])
 
+# --- inputs for writing: Be bitmaps the translator writes as HEIC ----------
+def white(width, height):
+    # white, the right half at alpha 128, and a black square: a flat white
+    # area once came out grey (RDOQ overflow)
+    image = Image.new("RGBA", (width, height), (255, 255, 255, 255))
+    for y in range(height):
+        for x in range(width // 2, width):
+            image.putpixel((x, y), (255, 255, 255, 128))
+    for y in range(8, 24):
+        for x in range(8, 24):
+            image.putpixel((x, y), (0, 0, 0, 255))
+    return image
+
+
+def bits(name, image, alpha):
+    width, height = image.size
+    rgba = image.convert("RGBA").tobytes()
+    pixels = bytearray()
+    for i in range(0, len(rgba), 4):
+        pixels += bytes((rgba[i + 2], rgba[i + 1], rgba[i],
+            rgba[i + 3] if alpha else 255))
+    # TranslatorBitmap: 'bits', bounds, rowBytes, B_RGBA32 or B_RGB32
+    header = struct.pack(">I4fIII", 0x62697473, 0, 0, width - 1, height - 1,
+        width * 4, 0x2008 if alpha else 0x0008, len(pixels))
+    open(os.path.join(out, name + ".bits"), "wb").write(header + pixels)
+    image.convert("RGBA" if alpha else "RGB").save(
+        os.path.join(out, name + ".png"))
+
+
+# w-wide has several coding tree block rows, for the wavefront
+written = ["w-rgb", "w-rgba", "w-odd", "w-white", "w-wide"]
+bits("w-rgb", picture("RGB", 64, 48), False)
+bits("w-rgba", picture("RGBA", 64, 48), True)
+bits("w-odd", picture("RGB", 61, 37), False)
+bits("w-white", white(64, 48), True)
+bits("w-wide", picture("RGBA", 320, 200), True)
+with open(os.path.join(out, "written.txt"), "w") as f:
+    f.write("\n".join(written) + "\n")
+
 # --- references from libheif ------------------------------------------------
 names = sorted(n for n in os.listdir(out) if n.endswith(".heic")
     and n not in ("cut.heic", "grid-bomb.heic"))

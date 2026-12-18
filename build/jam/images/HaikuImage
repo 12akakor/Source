@@ -61,7 +61,8 @@ AddFilesToHaikuImage home config settings kernel drivers
 
 # test: HEIC translator samples, see .github/x270/heic
 local heicTestFiles =
-	test-heic.sh samples.txt cut.heic grid-bomb.heic fuzz-heic.tar bt709.heic c422.heic c444.heic clap.heic combo.heic extents.heic grey.heic grid-alpha.heic grid-irot.heic grid.heic imir0.heic imir1.heic irot180.heic irot270.heic irot90.heic lossless.heic odd.heic rgb.heic rgba.heic ten.heic twelve.heic ;
+	test-heic.sh samples.txt cut.heic grid-bomb.heic fuzz-heic.tar bt709.heic c422.heic c444.heic clap.heic combo.heic extents.heic grey.heic grid-alpha.heic grid-irot.heic grid.heic imir0.heic imir1.heic irot180.heic irot270.heic irot90.heic lossless.heic odd.heic rgb.heic rgba.heic ten.heic twelve.heic
+	written.txt w-rgb.bits w-rgba.bits w-odd.bits w-white.bits w-wide.bits ;
 SEARCH on <heic-test>$(heicTestFiles)
 	= [ FDirName $(HAIKU_TOP) .github x270 heic out ] ;
 AddFilesToHaikuImage home tests heic : <heic-test>$(heicTestFiles) ;

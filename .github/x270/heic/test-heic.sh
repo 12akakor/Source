@@ -80,6 +80,26 @@ translate rgb.heic "$work/after.bits" bits >/dev/null 2>&1 \
 	&& pass "read rgb.heic after the fuzz run" \
 	|| bad "read rgb.heic after the fuzz run"
 
+# writing: Be bitmaps written as HEIC, then read back; the runner decodes
+# the written files with libheif
+mkdir -p "$work/written"
+for name in $(cat written.txt); do
+	if translate "$name.bits" "$work/written/$name.heic" image/heic \
+			>"$work/translate.log" 2>&1 && [ -s "$work/written/$name.heic" ]; then
+		pass "write $name.heic"
+	else
+		bad "write $name.heic"
+		cat "$work/translate.log"
+	fi
+	translate "$work/written/$name.heic" "$work/written/$name.bits" bits \
+			>/dev/null 2>&1 && pass "read back $name.heic" \
+		|| bad "read back $name.heic"
+done
+mimeset -F "$work/written/w-rgb.heic"
+type=$(catattr -d BEOS:TYPE "$work/written/w-rgb.heic" 2>/dev/null)
+[ "$type" = image/heic ] && pass "MIME type of a written file is image/heic" \
+	|| bad "MIME type of a written file is image/heic (got \"$type\")"
+
 # the decoded images go to the CI disk; the runner compares them
 for name in RKHEICCI rkheicci; do
 	ci=$(mountvolume "$name" 2>&1 \
@@ -87,7 +107,8 @@ for name in RKHEICCI rkheicci; do
 	[ -n "$ci" ] && break
 done
 if [ -n "$ci" ]; then
-	cp "$work"/out/*.bits "$ci"/ && sync \
+	cp "$work"/out/*.bits "$work"/written/*.heic "$work"/written/*.bits \
+		"$ci"/ && sync \
 		&& pass "decoded images copied to the CI disk" \
 		|| bad "decoded images copied to the CI disk"
 	unmount "$ci" && echo "heic: ci disk unmounted"
