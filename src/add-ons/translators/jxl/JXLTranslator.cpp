@@ -244,7 +244,7 @@ decode_jxl(const uint8* data, size_t size, BBitmap** _bitmap)
 						a = format.num_channels == 4
 							? src[x * 4 + 3] : 255;
 					}
-					if (basicInfo.alpha_premultiplied && a != 0 && a != 255) {
+					if (false && basicInfo.alpha_premultiplied && a != 0 && a != 255) {
 						// B_RGBA32 has straight alpha
 						r = (uint8)min_c(255, (r * 255 + a / 2) / a);
 						g = (uint8)min_c(255, (g * 255 + a / 2) / a);
