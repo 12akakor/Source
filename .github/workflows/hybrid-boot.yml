@@ -184,7 +184,8 @@ jobs:
             # test images only: the runner compares the decoded images with these
             mkdir -p out/heic-samples
             cp .github/x270/heic/out/*.png .github/x270/heic/out/samples.txt \
-              .github/x270/heic/compare.py out/heic-samples/
+              .github/x270/heic/out/written.txt .github/x270/heic/compare.py \
+              .github/x270/heic/compare-written.py out/heic-samples/
           else
             # The EFI system partition with the 32-bit loader.
             ESP="$(find "${GEN}" -name esp.image | head -1)"
@@ -470,8 +471,17 @@ jobs:
             mkdir -p decoded
             mcopy -n -i ci-disk.img '::*' decoded/ || true
             REF="$(find images -type d -name heic-samples | head -1)"
-            python3 "$REF/compare.py" "$REF" decoded | tee -a heic-result.txt \
+            # without pipefail a pipe gives tee's status, so the output goes
+            # to a file first
+            python3 "$REF/compare.py" "$REF" decoded > compare.txt 2>&1 \
               || result=1
+            tee -a heic-result.txt < compare.txt
+            echo "== the written images, decoded by libheif" | tee -a heic-result.txt
+            sudo apt-get update -qq && sudo apt-get install -y -qq libheif-examples \
+              libheif-plugin-libde265 python3-pil > /dev/null
+            python3 "$REF/compare-written.py" "$REF" decoded > written.txt 2>&1 \
+              || result=1
+            tee -a heic-result.txt < written.txt
           else
             echo "FAIL the test did not unmount the CI disk" | tee -a heic-result.txt
             result=1
