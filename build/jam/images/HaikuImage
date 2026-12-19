@@ -61,7 +61,7 @@ AddFilesToHaikuImage home config settings kernel drivers
 
 # test: exFAT test images, see .github/x270/exfat
 local exfatTestFiles = read.img.gz small.img.gz big.img.gz damaged.img.gz
-	loop.img.gz
+	loop.img.gz rodir.img.gz
 	test-exfat.sh ;
 SEARCH on <exfat-test>$(exfatTestFiles)
 	= [ FDirName $(HAIKU_TOP) .github x270 exfat out ] ;

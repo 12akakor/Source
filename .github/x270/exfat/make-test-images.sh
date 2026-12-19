@@ -117,9 +117,52 @@ print("loop.img: fragmented has %d clusters, %d now points back to %d"
 open(sys.argv[1], "wb").write(data)
 PY
 
+# rodir.img: read.img with the read-only attribute on the folder "deep", as
+# Windows sets it on customised folders (desktop.ini), and on the file
+# "name with spaces"
+cp "$out/read.img" "$out/rodir.img"
+python3 - "$out/rodir.img" <<'PY'
+import struct, sys
+data = bytearray(open(sys.argv[1], "rb").read())
+fat_offset, fat_length, heap_offset, cluster_count, root = \
+	struct.unpack_from("<IIIII", data, 80)
+sector = 1 << data[108]
+cluster_size = sector << data[109]
+def fat(c):
+	return struct.unpack_from("<I", data, fat_offset * sector + 4 * c)[0]
+def chain(c):
+	while 2 <= c <= cluster_count + 1:
+		yield c
+		c = fat(c)
+offsets = [heap_offset * sector + (c - 2) * cluster_size + k
+	for c in chain(root) for k in range(cluster_size)]
+at = lambda i: offsets[i]
+done = set()
+for i in range(0, len(offsets), 32):
+	if data[at(i)] != 0x85:
+		continue
+	count = data[at(i) + 1]
+	entry = lambda k: data[at(i + 32 * k):at(i + 32 * k) + 32]
+	name = b"".join(entry(k)[2:] for k in range(2, count + 1)) \
+		.decode("utf-16-le")[:entry(1)[3]]
+	if name not in ("deep", "name with spaces"):
+		continue
+	data[at(i) + 4] |= 0x01
+	checksum = 0
+	for k in range(32 * (count + 1)):
+		if k in (2, 3):
+			continue
+		checksum = (((checksum << 15) | (checksum >> 1)) + data[at(i + k)]) & 0xffff
+	struct.pack_into("<H", data, at(i) + 2, checksum)
+	done.add(name)
+assert done == {"deep", "name with spaces"}, done
+open(sys.argv[1], "wb").write(data)
+PY
+fsck.exfat -n "$out/rodir.img"
+
 # the images are mostly empty: ship them compressed, the test unpacks
 # them to work copies
-for i in read small big damaged loop; do
+for i in read small big damaged loop rodir; do
 	gzip -9 "$out/$i.img"
 done
 
