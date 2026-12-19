@@ -15,6 +15,8 @@
 #include <net_datalink.h>
 #include <net_datalink_protocol.h>
 #include <net_device.h>
+#include <net/if_dl.h>
+#include <net/if_types.h>
 #include <net_protocol.h>
 #include <net_stack.h>
 #include <NetBufferUtilities.h>
@@ -25,6 +27,7 @@
 #include <StackOrHeapArray.h>
 #include <util/AutoLock.h>
 #include <util/list.h>
+#include <util/Vector.h>
 #include <util/DoublyLinkedList.h>
 #include <util/MultiHashTable.h>
 
@@ -172,6 +175,8 @@ class RawSocket
 	: public DoublyLinkedListLinkImpl<RawSocket>, public DatagramSocket<> {
 public:
 							RawSocket(net_socket* socket);
+
+			void			Close();
 };
 
 
@@ -347,6 +352,19 @@ RawSocket::RawSocket(net_socket* socket)
 	:
 	DatagramSocket<>("ipv6 raw socket", socket)
 {
+}
+
+
+/*!	Wakes the readers still blocked in the socket, which is going away: they
+	see EBADF. The socket itself is deleted with the protocol, once nobody
+	can be using it anymore.
+*/
+void
+RawSocket::Close()
+{
+	AutoLocker _(fLock);
+	fSocket->error = EBADF;
+	WakeAll();
 }
 
 
@@ -922,13 +940,16 @@ deliver_multicast(net_protocol_module_info* module, net_buffer* buffer,
 	if (module->deliver_data == NULL)
 		return false;
 
-	MutexLocker _(sMulticastGroupsLock);
-
 	sockaddr_in6* multicastAddr = (sockaddr_in6*)buffer->destination;
 
 	uint32 index = buffer->index;
 	if (buffer->interface_address != NULL)
 		index = buffer->interface_address->interface->index;
+
+	net_socket* socketToRelease = NULL;
+	Vector<net_socket*> socketsToRelease;
+
+	MutexLocker locker(sMulticastGroupsLock);
 
 	MulticastState::ValueIterator it = sMulticastState->Lookup(std::make_pair(
 		&multicastAddr->sin6_addr, index));
@@ -948,11 +969,26 @@ deliver_multicast(net_protocol_module_info* module, net_buffer* buffer,
 
 		if (state->FilterAccepts(buffer)) {
 			net_protocol* protocol = ipProtocol;
-			if (protocol->module != module) {
+			net_socket* socket = ipProtocol->socket;
+			int32 releaseIndex = -1;
+
+			if (socketToRelease != NULL) {
+				releaseIndex = socketsToRelease.Count();
+				if (socketsToRelease.Add((net_socket*)NULL) != B_OK)
+					continue;
+			}
+
+			// make sure the socket isn't being destroyed
+			if (!sSocketModule->acquire_socket(socket)) {
+				protocol = NULL;
+				socket = NULL;
+			}
+
+			if (protocol != NULL && protocol->module != module) {
 				// as multicast filters are installed with an IPv6 protocol
 				// reference, we need to go and find the appropriate instance
 				// related to the 'receiving protocol' with module 'module'.
-				protocol = ipProtocol->socket->first_protocol;
+				protocol = socket->first_protocol;
 
 				while (protocol != NULL && protocol->module != module)
 					protocol = protocol->next;
@@ -962,7 +998,24 @@ deliver_multicast(net_protocol_module_info* module, net_buffer* buffer,
 				module->deliver_data(protocol, buffer);
 				count++;
 			}
+
+			if (socket != NULL) {
+				if (socketToRelease == NULL)
+					socketToRelease = socket;
+				else
+					socketsToRelease[releaseIndex] = socket;
+			}
 		}
+	}
+
+	// We must release sockets without the multicast lock held.
+	locker.Unlock();
+
+	if (socketToRelease != NULL)
+		sSocketModule->release_socket(socketToRelease);
+	for (int32 i = 0; i < socketsToRelease.Count(); i++) {
+		if (socketsToRelease[i] != NULL)
+			sSocketModule->release_socket(socketsToRelease[i]);
 	}
 
 	return count > 0;
@@ -1004,6 +1057,35 @@ fill_sockaddr_in6(sockaddr_in6* target, const in6_addr &address)
 	memcpy(target->sin6_addr.s6_addr, address.s6_addr, sizeof(in6_addr));
 	target->sin6_scope_id = 0;
 	return (sockaddr*)target;
+}
+
+
+static bool
+is_invalid_source_address(const in6_addr& source, const in6_addr& destination,
+	net_buffer* buffer, bool wasLocallyDelivered)
+{
+	// A multicast source is never valid (RFC 4291 2.7), and any reply or
+	// ICMP error would go to a multicast address.
+	if (IN6_IS_ADDR_MULTICAST(&source))
+		return true;
+
+	if (IN6_IS_ADDR_LOOPBACK(&source)) {
+		const sockaddr_dl* sourceLink = (const sockaddr_dl*)buffer->source;
+		if (!wasLocallyDelivered
+			&& (buffer->source == NULL || sourceLink->sdl_family != AF_LINK
+				|| sourceLink->sdl_type != IFT_LOOP
+				|| sourceLink->sdl_index != buffer->index))
+			return true;
+	}
+
+	// The unspecified address may only be used as a source while a node
+	// bootstraps (RFC 4291 2.5.2); all such traffic, like duplicate address
+	// detection (RFC 4862), targets multicast destinations.
+	if (IN6_IS_ADDR_UNSPECIFIED(&source)
+		&& !IN6_IS_ADDR_MULTICAST(&destination))
+		return true;
+
+	return false;
 }
 
 
@@ -1351,16 +1433,27 @@ ipv6_close(net_protocol* _protocol)
 
 	MutexLocker locker(sRawSocketsLock);
 	sRawSockets.Remove(raw);
-	delete raw;
-	protocol->raw = NULL;
+	locker.Unlock();
+
+	// A reader may still be blocked in the socket: wake it, and leave the
+	// socket to the protocol's destructor.
+	raw->Close();
 
 	return B_OK;
 }
 
 
 status_t
-ipv6_free(net_protocol* protocol)
+ipv6_free(net_protocol* _protocol)
 {
+	ipv6_protocol* protocol = (ipv6_protocol*)_protocol;
+
+	// Leave the socket's multicast groups now. The protocols above this one
+	// are uninitialized first, and deliver_multicast() would reach them
+	// through a group that is still registered.
+	MulticastGroupsLocker _;
+	protocol->multicast_filter.ClearStates();
+
 	return B_OK;
 }
 
@@ -1812,6 +1905,8 @@ ipv6_receive_data(net_buffer* buffer)
 {
 	TRACE("ReceiveData(%p [%" B_PRIu32 " bytes])", buffer, buffer->size);
 
+	bool wasLocallyDelivered = buffer->interface_address != NULL;
+
 	NetBufferHeaderReader<IPv6Header> bufferHeader(buffer);
 	if (bufferHeader.Status() != B_OK)
 		return bufferHeader.Status();
@@ -1824,11 +1919,6 @@ ipv6_receive_data(net_buffer* buffer)
 
 	uint32 packetLength = header.PayloadLength() + sizeof(ip6_hdr);
 	if (packetLength > buffer->size)
-		return B_BAD_DATA;
-
-	// A multicast source is never valid (RFC 4291 2.7), and any reply or
-	// ICMP error would go to a multicast address.
-	if (IN6_IS_ADDR_MULTICAST(&header.Src()))
 		return B_BAD_DATA;
 
 	// lower layers notion of Broadcast or Multicast have no relevance to us
@@ -1861,6 +1951,14 @@ ipv6_receive_data(net_buffer* buffer)
 
 		// copy over special address types (MSG_BCAST or MSG_MCAST):
 		buffer->msg_flags |= matchedAddressType;
+	}
+
+	if (is_invalid_source_address(header.Src(), header.Dst(), buffer,
+			wasLocallyDelivered)) {
+		char srcbuf[INET6_ADDRSTRLEN];
+		ip6_sprintf(&header.Src(), srcbuf);
+		TRACE("  ipv6_receive_data(): invalid source address %s", srcbuf);
+		return B_BAD_DATA;
 	}
 
 	// set net_buffer's source/destination address

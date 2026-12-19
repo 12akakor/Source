@@ -30,12 +30,17 @@
 #include <Socket.h>
 #include <SecureSocket.h>
 #include <StackOrHeapArray.h>
+#include <StringList.h>
 #include <ZlibCompressionAlgorithm.h>
 
 using namespace BPrivate::Network;
 
 
 static const int32 kHttpBufferSize = 4096;
+
+// The most a response may send before the end of its header section: its
+// status line and fields are kept in memory.
+static const off_t kMaxResponseHeaderSize = 256 * 1024;
 
 
 // The Referer sent for a request to another URL: without user name,
@@ -414,6 +419,23 @@ BHttpRequest::_ResetOptions()
 }
 
 
+// The host, path and query (and the scheme, through a proxy) go into the
+// request line and the Host field as they are. Parsing a URL string refuses
+// spaces, tabs, CR and LF, but the BUrl setters do not, so a URL built from
+// untrusted parts could add lines of its own to the request. Other control
+// characters are not allowed in a request line either (RFC 9112 section 3).
+static bool
+is_safe_in_request(const BString& string)
+{
+	for (int32 i = 0; i < string.Length(); i++) {
+		unsigned char c = string.ByteAt(i);
+		if (c <= 0x20 || c == 0x7f)
+			return false;
+	}
+	return true;
+}
+
+
 status_t
 BHttpRequest::_ProtocolLoop()
 {
@@ -430,11 +452,27 @@ BHttpRequest::_ProtocolLoop()
 		fHeaders.Clear();
 		_ResultHeaders().Clear();
 
+		if (!is_safe_in_request(fUrl.Host()) || !is_safe_in_request(fUrl.Path())
+			|| !is_safe_in_request(fUrl.Request())
+			|| !is_safe_in_request(fUrl.Protocol())) {
+			_EmitDebug(B_URL_PROTOCOL_DEBUG_ERROR,
+				"URL with a space or control character: not sent.");
+			return B_BAD_VALUE;
+		}
+
 		BString host = fUrl.Host();
 		int port = fSSL ? 443 : 80;
 
-		if (fUrl.HasPort())
+		if (fUrl.HasPort()) {
 			port = fUrl.Port();
+			// BNetworkAddress would cut a larger port to 16 bits; this also
+			// covers a redirect to such a URL.
+			if (port < 0 || port > 65535) {
+				_EmitDebug(B_URL_PROTOCOL_DEBUG_ERROR,
+					"Port out of range: %d.", port);
+				return B_BAD_VALUE;
+			}
+		}
 
 		if (fContext->UseProxy() && !fSSL) {
 			host = fContext->GetProxyHost();
@@ -580,6 +618,33 @@ BHttpRequest::_ProtocolLoop()
 }
 
 
+// The codings of all the fields called name, in order, lower-cased. Each
+// field is a comma-separated list, and coding names are case-insensitive
+// (RFC 9110 sections 5.3 and 8.4.1, RFC 9112 section 7).
+static void
+get_codings(const BHttpHeaders& headers, const char* name,
+	BStringList& codings)
+{
+	for (int32 i = 0; i < headers.CountHeaders(); i++) {
+		const BHttpHeader& header = headers.HeaderAt(i);
+		if (!header.NameIs(name))
+			continue;
+
+		BStringList list;
+		BString(header.Value()).Split(",", true, list);
+		for (int32 j = 0; j < list.CountStrings(); j++) {
+			BString coding(list.StringAt(j));
+			int32 parameters = coding.FindFirst(';');
+			if (parameters >= 0)
+				coding.Truncate(parameters);
+			coding.Trim().ToLower();
+			if (!coding.IsEmpty())
+				codings.Add(coding);
+		}
+	}
+}
+
+
 status_t
 BHttpRequest::_MakeRequest()
 {
@@ -638,6 +703,7 @@ BHttpRequest::_MakeRequest()
 	off_t bytesTotal = 0;
 	size_t previousBufferSize = 0;
 	off_t bytesUnpacked = 0;
+	off_t headerBytesReceived = 0;
 	char* inputTempBuffer = new(std::nothrow) char[kHttpBufferSize];
 	ArrayDeleter<char> inputTempBufferDeleter(inputTempBuffer);
 	ssize_t inputTempSize = kHttpBufferSize;
@@ -668,6 +734,13 @@ BHttpRequest::_MakeRequest()
 					readError = B_IO_ERROR;
 					break;
 				}
+				// A chunked transfer must end with its last (0 size) chunk
+				// (RFC 9112 section 7.1); without it the data is truncated.
+				if (readByChunks
+					&& fRequestStatus < kRequestContentReceived) {
+					readError = B_IO_ERROR;
+					break;
+				}
 				receiveEnd = true;
 			}
 
@@ -676,6 +749,9 @@ BHttpRequest::_MakeRequest()
 			bytesRead = 0;
 
 		previousBufferSize = fInputBuffer.Size();
+
+		if (fRequestStatus < kRequestHeadersReceived && bytesRead > 0)
+			headerBytesReceived += bytesRead;
 
 		if (fRequestStatus < kRequestStatusReceived) {
 			_ParseStatus();
@@ -700,6 +776,16 @@ BHttpRequest::_MakeRequest()
 		if (fRequestStatus < kRequestHeadersReceived) {
 			_ParseHeaders();
 
+			// Checked once the data is parsed: the read that ends the header
+			// section may also hold the start of the body.
+			if (fRequestStatus < kRequestHeadersReceived
+				&& headerBytesReceived > kMaxResponseHeaderSize) {
+				_EmitDebug(B_URL_PROTOCOL_DEBUG_ERROR,
+					"Response header section too large.");
+				readError = B_BAD_DATA;
+				break;
+			}
+
 			if (fRequestStatus >= kRequestHeadersReceived) {
 				_ResultHeaders() = fHeaders;
 
@@ -718,10 +804,24 @@ BHttpRequest::_MakeRequest()
 					fListener->HeadersReceived(this);
 
 
-				if (BString(fHeaders["Transfer-Encoding"]) == "chunked")
+				// The body is chunked if chunked is the last transfer coding
+				// (RFC 9112 section 6.3). Other codings are not asked for.
+				BStringList transferCodings;
+				get_codings(fHeaders, "Transfer-Encoding", transferCodings);
+				int32 transferCount = transferCodings.CountStrings();
+				if (transferCount > 0
+					&& transferCodings.StringAt(transferCount - 1) == "chunked")
 					readByChunks = true;
 
-				BString contentEncoding(fHeaders["Content-Encoding"]);
+				// Only one content coding can be undone. x-gzip is gzip
+				// (RFC 9110 section 8.4.1.3).
+				BStringList contentCodings;
+				get_codings(fHeaders, "Content-Encoding", contentCodings);
+				BString contentEncoding;
+				if (contentCodings.CountStrings() == 1)
+					contentEncoding = contentCodings.StringAt(0);
+				if (contentEncoding == "x-gzip")
+					contentEncoding = "gzip";
 				// We don't advertise "deflate" support (see above), but we
 				// still try to decompress it, if a server ever sends a deflate
 				// stream despite it not being in our Accept-Encoding list.
@@ -737,17 +837,21 @@ BHttpRequest::_MakeRequest()
 					decompressingStreamDeleter.SetTo(decompressingStream);
 				}
 
+				// With a Transfer-Encoding, Content-Length is to be ignored
+				// (RFC 9112 section 6.3): the body ends with the last chunk,
+				// or when the connection closes.
 				int32 index = fHeaders.HasHeader("Content-Length");
-				if (index != B_ERROR)
+				if (index != B_ERROR && transferCount == 0)
 					bytesTotal = atoll(fHeaders.HeaderAt(index).Value());
 				else
 					bytesTotal = -1;
 
 				if (fRequestMethod == B_HTTP_HEAD
-					|| fResult.StatusCode() == 204) {
-					// In the case of a HEAD request or if the server replies
-					// 204 ("no content"), we don't expect to receive anything
-					// more, and the socket will be closed.
+					|| fResult.StatusCode() == 204
+					|| fResult.StatusCode() == 304) {
+					// A response to a HEAD request, a 204 ("no content") and a
+					// 304 ("not modified") have no body, whatever their headers
+					// say (RFC 9112 section 6.3), and the socket will be closed.
 					receiveEnd = true;
 				}
 			}
@@ -1063,8 +1167,10 @@ BHttpRequest::_SerializeHeaders()
 			}
 
 			BString request(fRequestMethod);
-			outputHeaders.AddHeader("Authorization",
-				authentication.Authorization(fUrl, request));
+			BString authorization
+				= authentication.Authorization(fUrl, request);
+			if (!authorization.IsEmpty())
+				outputHeaders.AddHeader("Authorization", authorization);
 		}
 	}
 
@@ -1281,13 +1387,14 @@ bool
 BHttpRequest::_CertificateVerificationFailed(BCertificate& certificate,
 	const char* message)
 {
-	if (fContext->HasCertificateException(certificate))
+	if (fContext->HasCertificateException(certificate, fUrl))
 		return true;
 
 	if (fListener != NULL
 		&& fListener->CertificateVerificationFailed(this, certificate, message)) {
 		// User asked us to continue anyway, let's add a temporary exception for this certificate
-		fContext->AddCertificateException(certificate);
+		// and this origin
+		fContext->AddCertificateException(certificate, fUrl);
 		return true;
 	}
 
