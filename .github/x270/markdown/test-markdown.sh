@@ -1,0 +1,95 @@
+#!/bin/bash
+# Test images only: Markdown translator test. Runs at boot from the
+# UserBootscript and by hand: bash /boot/home/tests/markdown/test-markdown.sh
+# Every line that starts with OK or FAIL is one check.
+cd "$(dirname "$0")"
+fail=0
+pass() { echo "OK $*"; }
+bad() { echo "FAIL $*"; fail=1; }
+addon=/boot/system/add-ons/Translators/MarkdownTranslator
+
+# the tests in src/tests/add-ons/translators/markdown
+./markdown_core_test > /tmp/md-core.out 2>&1 && pass "markdown_core_test" \
+	|| { sed 's/^/  /' /tmp/md-core.out | head -20; bad "markdown_core_test"; }
+./markdown_translator_test "$addon" documents > /tmp/md-tt.out 2>&1 \
+	&& pass "markdown_translator_test" \
+	|| { sed 's/^/  /' /tmp/md-tt.out | head -30; bad "markdown_translator_test"; }
+
+# the installed add-on, through the system roster and the translate tool
+translate --list 2>/dev/null | grep -q "Markdown documents" \
+	&& pass "translate --list shows the translator" \
+	|| bad "translate --list shows the translator"
+# HTML only from Markdown: translate passes the type of the file name (.md)
+# as a hint; a .txt file is not made into HTML
+printf '# not Markdown\n' > /tmp/md-notes.txt
+rm -f /tmp/md-notes.html
+translate /tmp/md-notes.txt /tmp/md-notes.html HTML >/dev/null 2>&1
+[ ! -s /tmp/md-notes.html ] \
+	&& pass "translate of a text/plain file to HTML is refused" \
+	|| bad "translate of a text/plain file to HTML is refused"
+printf '<script>alert(1)</script>\n\n[x](javascript:alert(2))\n' \
+	> /tmp/md-unsafe.md
+rm -f /tmp/md-unsafe.html
+translate /tmp/md-unsafe.md /tmp/md-unsafe.html HTML 2>/dev/null
+grep -q '&lt;script&gt;' /tmp/md-unsafe.html \
+	&& ! grep -qE '<script|javascript:alert' /tmp/md-unsafe.html \
+	&& pass "no script or javascript: link in the HTML" \
+	|| { sed 's/^/  /' /tmp/md-unsafe.html; bad "no script or javascript: link in the HTML"; }
+
+# the type the registrar gives a .md file: text/plain, so only the name
+# tells it is Markdown
+cp documents/features.md /tmp/md-typed.md
+mimeset -F /tmp/md-typed.md
+echo "  info: mimeset gives a .md file the type $(catattr -d BEOS:TYPE /tmp/md-typed.md 2>/dev/null)"
+
+for d in features structure unicode; do
+	rm -f /tmp/md-$d.html /tmp/md-$d.txt
+	translate documents/$d.md /tmp/md-$d.html HTML 2>/dev/null
+	cmp -s /tmp/md-$d.html documents/$d.html \
+		&& pass "translate $d.md to HTML gives the expected file" \
+		|| bad "translate $d.md to HTML gives the expected file"
+	translate documents/$d.md /tmp/md-$d.txt TEXT 2>/dev/null
+	cmp -s /tmp/md-$d.txt documents/$d.txt \
+		&& pass "translate $d.md to TEXT gives the expected file" \
+		|| bad "translate $d.md to TEXT gives the expected file"
+done
+
+# StyledEdit opens text through BTranslationUtils::GetStyledText() without
+# a hint: every file must reach the editor unchanged, or saving it writes
+# the rendered text over the original
+mkdir -p /tmp/md-plain
+cat > /tmp/md-plain/hello.c <<'C'
+/*
+ * A doc comment.
+ * Copyright 2026 nobody.
+ */
+#include <stdio.h>
+
+int
+main()
+{
+	printf("**not bold**\n");
+	return 0;
+}
+C
+cat > /tmp/md-plain/Jamfile <<'J'
+SubDir HAIKU_TOP src apps hello ;
+
+# the sources
+Application Hello : Hello.cpp : be ;
+J
+printf 'shopping:\n- milk\n- eggs\n' > /tmp/md-plain/todo.txt
+printf -- '- a\n- b\n' > /tmp/md-plain/short.txt
+printf 'Dear Ann,\n\nsee you at five.\n' > /tmp/md-plain/letter.txt
+cp documents/features.md /tmp/md-plain/features.md
+for f in hello.c Jamfile todo.txt short.txt letter.txt features.md; do
+	out=$(./markdown_styled_open /tmp/md-plain/$f)
+	[ $? = 0 ] && pass "StyledEdit path: $f opens unchanged" \
+		|| { echo "  $out"; bad "StyledEdit path: $f opens unchanged"; }
+done
+
+if [ $fail = 0 ]; then
+	echo "ALL TESTS PASSED"
+else
+	echo "SOME TESTS FAILED"
+fi
