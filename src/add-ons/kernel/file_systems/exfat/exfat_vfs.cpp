@@ -891,9 +891,7 @@ exfat_write(fs_volume* _volume, fs_vnode* _node, void* _cookie, off_t pos,
 		return B_IS_A_DIRECTORY;
 	if (inode->FileCache() == NULL)
 		return B_BAD_VALUE;
-	// the open mode decides, as exfat_open() checked the permissions: the
-	// descriptor that created a read-only file may still write to it
-	if ((cookie->open_mode & O_RWMASK) == O_RDONLY)
+	if ((inode->Attributes() & EXFAT_ENTRY_ATTRIB_READ_ONLY) != 0)
 		return B_NOT_ALLOWED;
 	if (pos < 0)
 		return B_BAD_VALUE;
