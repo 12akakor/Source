@@ -140,6 +140,28 @@ write_checks() {	# directory tag
 	[ "$(stat -c %Y "$t/edit")" = "$(date -d "2020-01-02 03:04:06" +%s)" ] \
 		&& pass "$2: modification time" || bad "$2: modification time"
 
+	# a write past the end zeroes the gap, also over clusters that a
+	# deleted file left behind
+	head -c 3000000 /dev/urandom > "$t/old" && rm "$t/old"
+	printf x | dd of="$t/sparse" bs=1 seek=2999999 conv=notrunc 2>/dev/null
+	{ head -c 2999999 /dev/zero; printf x; } > /tmp/exfat-ref
+	same /tmp/exfat-ref "$t/sparse" && pass "$2: write past the end zeroes the gap" \
+		|| bad "$2: write past the end zeroes the gap"
+
+	# a file created read-only can be written through the descriptor that
+	# created it (the shell with umask 0222, cp of a 0444 file)
+	r=0
+	(umask 0222 && echo created > "$t/ro-new") || r=1
+	[ "$(cat "$t/ro-new")" = created ] || { echo "  ro-new: '$(cat "$t/ro-new")'"; r=1; }
+	[ "$(stat -c %A "$t/ro-new")" = -r--r--r-- ] \
+		|| { echo "  ro-new mode $(stat -c %A "$t/ro-new")"; r=1; }
+	head -c 100000 /dev/urandom > /tmp/exfat-ro && chmod 444 /tmp/exfat-ro
+	cp /tmp/exfat-ro "$t/ro-copy" && same /tmp/exfat-ro "$t/ro-copy" \
+		|| { echo "  ro-copy differs"; r=1; }
+	rm -f /tmp/exfat-ro
+	[ $r = 0 ] && pass "$2: write a file created read-only" \
+		|| bad "$2: write a file created read-only"
+
 	# times or mode changed while the data is only in the file cache:
 	# "cp -a" of a tree, and touch or chmod on a file that is still open.
 	# Checked separately after the remount (the data must not read as zeros).
@@ -296,7 +318,7 @@ stress_persist() {	# tag
 
 rm -rf "$work"; mkdir -p "$work"
 echo "exfat: boot volume has $(( $(free_bytes "$here") / 1048576 )) MB free"
-for i in read small big damaged loop; do
+for i in read small big damaged loop rodir; do
 	gzip -dc $i.img.gz > "$work/$i.img" || bad "unpack $i.img"
 done
 
@@ -385,6 +407,27 @@ if mountvolume RKEXFATCI 2>/dev/null && [ -d /RKEXFATCI ]; then
 		| xargs -0 sha256sum > MANIFEST)
 	sync
 	mountvolume -u RKEXFATCI && echo "exfat: ci disk unmounted"
+fi
+
+# a folder with the read-only attribute, as Windows sets it on customised
+# folders: it stays writable; a file with the attribute stays read-only
+if device=$(mount_image "$work/rodir.img" /tmp/ex-rodir); then
+	r=0
+	d=/tmp/ex-rodir/deep
+	case "$(stat -c %A $d)" in
+		drwx*) ;;
+		*) echo "  deep mode $(stat -c %A $d)"; r=1 ;;
+	esac
+	[ "$(stat -c %A "/tmp/ex-rodir/name with spaces")" = -r--r--r-- ] \
+		|| { echo "  file mode $(stat -c %A "/tmp/ex-rodir/name with spaces")"; r=1; }
+	{ echo new > $d/new && mv $d/new $d/renamed \
+		&& [ "$(cat $d/renamed)" = new ] && rm $d/renamed; } || r=1
+	[ "$(cat $d/a/b/c/d/e/file)" = deep ] || r=1
+	[ $r = 0 ] && pass "rodir: a read-only folder stays writable" \
+		|| bad "rodir: a read-only folder stays writable"
+	unmount_image /tmp/ex-rodir "$device"
+else
+	bad "rodir: mount"
 fi
 
 # a FAT chain that loops back: reading the file fails, the others read fine
