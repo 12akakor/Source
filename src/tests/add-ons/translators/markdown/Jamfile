@@ -25,6 +25,11 @@ for architectureObject in [ MultiArchSubDirSetup ] {
 				translator_test.cpp
 				: be translation [ TargetLibstdc++ ]
 			;
+			# test images only: opens a file as StyledEdit does
+			SimpleTest [ MultiArchDefaultGristFiles markdown_styled_open ] :
+				styled_open.cpp
+				: be translation [ TargetLibstdc++ ]
+			;
 			SEARCH on [ FGristFiles MarkdownCore.cpp ] = $(translatorDir) ;
 			SEARCH on [ FGristFiles md4c.c md4c-html.c entity.c ]
 				= [ FDirName $(translatorDir) md4c ] ;
