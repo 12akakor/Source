@@ -306,8 +306,10 @@ SVGTranslator::DerivedTranslate(BPositionIO* source,
 
 
 BView*
-SVGTranslator::NewConfigView(TranslatorSettings* /*settings*/)
+SVGTranslator::NewConfigView(TranslatorSettings* settings)
 {
+	if (settings != NULL)
+		settings->Release();
 	return new (std::nothrow) ConfigView();
 }
 
