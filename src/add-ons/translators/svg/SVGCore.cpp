@@ -14,6 +14,7 @@
 
 #include <cmath>
 #include <mutex>
+#include <new>
 
 #include <thorvg.h>
 
@@ -56,9 +57,6 @@ Render(const void* data, size_t size, Image* image, bool headerOnly)
 
 	std::lock_guard<std::mutex> lock(sRenderMutex);
 
-	if (tvg::Initializer::init(0) != tvg::Result::Success)
-		return kRenderFailed;
-
 	Status status = kRenderFailed;
 	tvg::Picture* picture = NULL;
 	tvg::SwCanvas* canvas = NULL;
@@ -66,98 +64,110 @@ Render(const void* data, size_t size, Image* image, bool headerOnly)
 	bool canvasOwnsPicture = false;
 	uint32_t outWidth = 0;
 	uint32_t outHeight = 0;
+	bool initialized = false;
 
-	do {
-		picture = tvg::Picture::gen();
-		if (picture == NULL) {
-			status = kOutOfMemory;
-			break;
-		}
+	// ThorVG reports allocation failure by throwing std::bad_alloc.
+	try {
+		if (tvg::Initializer::init(0) != tvg::Result::Success)
+			return kRenderFailed;
+		initialized = true;
 
-		tvg::Result result = picture->load(static_cast<const char*>(data),
-			static_cast<uint32_t>(size), "svg", NULL, true);
-		if (result != tvg::Result::Success) {
-			status = kInvalidData;
-			break;
-		}
+		do {
+			picture = tvg::Picture::gen();
+			if (picture == NULL) {
+				status = kOutOfMemory;
+				break;
+			}
 
-		float width = 0.0f;
-		float height = 0.0f;
-		result = picture->size(&width, &height);
-		if (result != tvg::Result::Success) {
-			status = kInvalidData;
-			break;
-		}
-		if (!std::isfinite(width) || !std::isfinite(height)
-			|| !(width > 0.0f) || !(height > 0.0f)) {
-			status = kInvalidData;
-			break;
-		}
-		if (width > static_cast<float>(kMaxSide)
-			|| height > static_cast<float>(kMaxSide)) {
-			status = kTooLarge;
-			break;
-		}
+			tvg::Result result = picture->load(
+				static_cast<const char*>(data),
+				static_cast<uint32_t>(size), "svg", NULL, true);
+			if (result != tvg::Result::Success) {
+				status = kInvalidData;
+				break;
+			}
 
-		// Match ThorVG's svg2png tool: fractional dimensions round up.
-		outWidth = static_cast<uint32_t>(ceilf(width));
-		outHeight = static_cast<uint32_t>(ceilf(height));
-		if (outWidth == 0 || outHeight == 0) {
-			status = kInvalidData;
-			break;
-		}
-		if (outWidth > kMaxSide || outHeight > kMaxSide
-			|| static_cast<uint64_t>(outWidth) * outHeight > kMaxPixels) {
-			status = kTooLarge;
-			break;
-		}
+			float width = 0.0f;
+			float height = 0.0f;
+			result = picture->size(&width, &height);
+			if (result != tvg::Result::Success) {
+				status = kInvalidData;
+				break;
+			}
+			if (!std::isfinite(width) || !std::isfinite(height)
+				|| !(width > 0.0f) || !(height > 0.0f)) {
+				status = kInvalidData;
+				break;
+			}
+			if (width > static_cast<float>(kMaxSide)
+				|| height > static_cast<float>(kMaxSide)) {
+				status = kTooLarge;
+				break;
+			}
 
-		if (headerOnly) {
+			// Match ThorVG's svg2png tool: fractional dimensions round up.
+			outWidth = static_cast<uint32_t>(ceilf(width));
+			outHeight = static_cast<uint32_t>(ceilf(height));
+			if (outWidth == 0 || outHeight == 0) {
+				status = kInvalidData;
+				break;
+			}
+			if (outWidth > kMaxSide || outHeight > kMaxSide
+				|| static_cast<uint64_t>(outWidth) * outHeight > kMaxPixels) {
+				status = kTooLarge;
+				break;
+			}
+
+			if (headerOnly) {
+				status = kOk;
+				break;
+			}
+
+			size_t bufferSize = static_cast<size_t>(outWidth) * outHeight * 4;
+			pixels = static_cast<uint8_t*>(calloc(1, bufferSize));
+			if (pixels == NULL) {
+				status = kOutOfMemory;
+				break;
+			}
+
+			canvas = tvg::SwCanvas::gen();
+			if (canvas == NULL) {
+				status = kOutOfMemory;
+				break;
+			}
+			result = canvas->target(reinterpret_cast<uint32_t*>(pixels),
+				outWidth, outWidth, outHeight, tvg::ColorSpace::ARGB8888S);
+			if (result != tvg::Result::Success) {
+				status = kRenderFailed;
+				break;
+			}
+
+			result = canvas->add(picture);
+			if (result != tvg::Result::Success) {
+				status = kRenderFailed;
+				break;
+			}
+			// The canvas owns the picture now; deleting the canvas releases it.
+			canvasOwnsPicture = true;
+
+			if (canvas->draw(true) != tvg::Result::Success
+				|| canvas->sync() != tvg::Result::Success) {
+				status = kRenderFailed;
+				break;
+			}
+
 			status = kOk;
-			break;
-		}
-
-		size_t bufferSize = static_cast<size_t>(outWidth) * outHeight * 4;
-		pixels = static_cast<uint8_t*>(calloc(1, bufferSize));
-		if (pixels == NULL) {
-			status = kOutOfMemory;
-			break;
-		}
-
-		canvas = tvg::SwCanvas::gen();
-		if (canvas == NULL) {
-			status = kOutOfMemory;
-			break;
-		}
-		result = canvas->target(reinterpret_cast<uint32_t*>(pixels),
-			outWidth, outWidth, outHeight, tvg::ColorSpace::ARGB8888S);
-		if (result != tvg::Result::Success) {
-			status = kRenderFailed;
-			break;
-		}
-
-		result = canvas->add(picture);
-		if (result != tvg::Result::Success) {
-			status = kRenderFailed;
-			break;
-		}
-		// The canvas owns the picture now; deleting the canvas releases it.
-		canvasOwnsPicture = true;
-
-		if (canvas->draw(true) != tvg::Result::Success
-			|| canvas->sync() != tvg::Result::Success) {
-			status = kRenderFailed;
-			break;
-		}
-
-		status = kOk;
-	} while (false);
+		} while (false);
+	} catch (const std::bad_alloc&) {
+		status = kOutOfMemory;
+	}
 
 	if (canvas != NULL)
 		delete canvas;
 	if (!canvasOwnsPicture && picture != NULL)
 		tvg::Paint::rel(picture);
-	tvg::Initializer::term();
+	if (initialized)
+		tvg::Initializer::term();
 
 	if (status == kOk) {
 		image->pixels = pixels;
