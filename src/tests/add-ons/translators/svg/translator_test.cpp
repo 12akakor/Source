@@ -86,13 +86,19 @@ AddTranslatorFile(BTranslatorRoster& roster, const char* path)
 	BTranslator* (*make)(int32, image_id, uint32, ...);
 	status_t status = get_image_symbol(image, "make_nth_translator",
 		B_SYMBOL_TYPE_TEXT, reinterpret_cast<void**>(&make));
-	if (status != B_OK)
+	if (status != B_OK) {
+		unload_add_on(image);
 		return status;
+	}
 	BTranslator* translator = make(0, image, 0);
-	if (translator == NULL)
+	if (translator == NULL) {
+		unload_add_on(image);
 		return B_ERROR;
+	}
 	status = roster.AddTranslator(translator);
 	translator->Release();
+	if (status != B_OK)
+		unload_add_on(image);
 	return status;
 }
 
