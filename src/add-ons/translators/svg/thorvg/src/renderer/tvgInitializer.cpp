@@ -26,6 +26,8 @@
 #include "tvgTaskScheduler.h"
 #include "tvgLoaderMgr.h"
 
+#include <new>
+
 #ifdef THORVG_CPU_ENGINE_SUPPORT
     #include "tvgSwRenderer.h"
 #endif
@@ -141,7 +143,9 @@ uint16_t THORVG_VERSION_NUMBER()
 
 void* operator new(std::size_t size)
 {
-    return tvg::malloc(size);
+    void* ptr = tvg::malloc(size != 0 ? size : 1);
+    if (ptr == nullptr) throw std::bad_alloc();
+    return ptr;
 }
 
 
@@ -153,7 +157,9 @@ void operator delete(void* ptr) noexcept
 
 void* operator new[](std::size_t size)
 {
-    return tvg::malloc(size);
+    void* ptr = tvg::malloc(size != 0 ? size : 1);
+    if (ptr == nullptr) throw std::bad_alloc();
+    return ptr;
 }
 
 
