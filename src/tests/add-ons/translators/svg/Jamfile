@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: MIT
+
+SubDir HAIKU_TOP src tests add-ons translators svg ;
+
+# svg_core_test checks the renderer, svg_translator_test the add-on, given as
+# its first argument.
+local translatorDir = [ FDirName $(HAIKU_TOP) src add-ons translators svg ] ;
+local thorvgDir = [ FDirName $(translatorDir) thorvg ] ;
+SubDirHdrs $(translatorDir) ;
+SubDirHdrs $(thorvgDir) ;
+SubDirSysHdrs [ FDirName $(thorvgDir) inc ] ;
+SubDirSysHdrs [ FDirName $(thorvgDir) src common ] ;
+SubDirSysHdrs [ FDirName $(thorvgDir) src renderer ] ;
+SubDirSysHdrs [ FDirName $(thorvgDir) src renderer cpu_engine ] ;
+SubDirSysHdrs [ FDirName $(thorvgDir) src modules ] ;
+SubDirSysHdrs [ FDirName $(thorvgDir) src modules svg ] ;
+SubDirSysHdrs [ FDirName $(thorvgDir) src modules raw ] ;
+
+local thorvgCommon =
+	tvgArray.cpp
+	tvgCompressor.cpp
+	tvgMath.cpp
+	tvgStr.cpp
+;
+local thorvgRaw =
+	tvgRawLoader.cpp
+;
+local thorvgSvg =
+	tvgSvgBuilder.cpp
+	tvgSvgCssStyle.cpp
+	tvgSvgLoader.cpp
+	tvgSvgPath.cpp
+	tvgSvgUtil.cpp
+	tvgXmlParser.cpp
+;
+local thorvgCpu =
+	tvgSwBlendOp.cpp
+	tvgSwFill.cpp
+	tvgSwImage.cpp
+	tvgSwMemPool.cpp
+	tvgSwPostEffect.cpp
+	tvgSwRaster.cpp
+	tvgSwRasterCore.cpp
+	tvgSwRasterSimd.cpp
+	tvgSwRenderer.cpp
+	tvgSwRle.cpp
+	tvgSwShape.cpp
+	tvgSwStroke.cpp
+	tvgSwUtil.cpp
+;
+local thorvgRenderer =
+	tvgAccessor.cpp
+	tvgAnimation.cpp
+	tvgCanvas.cpp
+	tvgFill.cpp
+	tvgInitializer.cpp
+	tvgLoaderMgr.cpp
+	tvgPaint.cpp
+	tvgPicture.cpp
+	tvgRender.cpp
+	tvgSaver.cpp
+	tvgScene.cpp
+	tvgShape.cpp
+	tvgTaskScheduler.cpp
+	tvgText.cpp
+;
+
+local architectureObject ;
+for architectureObject in [ MultiArchSubDirSetup ] {
+	on $(architectureObject) {
+		if $(TARGET_CC_IS_LEGACY_GCC_$(TARGET_PACKAGING_ARCH)) != 1 {
+			SubDirC++Flags -DTVG_STATIC ;
+			SimpleTest [ MultiArchDefaultGristFiles svg_core_test ] :
+				core_test.cpp
+				SVGCore.cpp
+				$(thorvgCommon)
+				$(thorvgRaw)
+				$(thorvgSvg)
+				$(thorvgCpu)
+				$(thorvgRenderer)
+				: [ TargetLibstdc++ ]
+			;
+			SimpleTest [ MultiArchDefaultGristFiles svg_translator_test ] :
+				translator_test.cpp
+				: be translation [ TargetLibstdc++ ]
+			;
+			SEARCH on [ FGristFiles SVGCore.cpp ] = $(translatorDir) ;
+			SEARCH on [ FGristFiles $(thorvgCommon) ]
+				= [ FDirName $(thorvgDir) src common ] ;
+			SEARCH on [ FGristFiles $(thorvgRaw) ]
+				= [ FDirName $(thorvgDir) src modules raw ] ;
+			SEARCH on [ FGristFiles $(thorvgSvg) ]
+				= [ FDirName $(thorvgDir) src modules svg ] ;
+			SEARCH on [ FGristFiles $(thorvgCpu) ]
+				= [ FDirName $(thorvgDir) src renderer cpu_engine ] ;
+			SEARCH on [ FGristFiles $(thorvgRenderer) ]
+				= [ FDirName $(thorvgDir) src renderer ] ;
+		}
+	}
+}
