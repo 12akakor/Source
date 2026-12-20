@@ -96,9 +96,10 @@ AddTranslatorFile(BTranslatorRoster& roster, const char* path)
 		return B_ERROR;
 	}
 	status = roster.AddTranslator(translator);
-	translator->Release();
-	if (status != B_OK)
+	if (status != B_OK) {
+		translator->Release();
 		unload_add_on(image);
+	}
 	return status;
 }
 
