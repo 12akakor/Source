@@ -1,3 +1,9 @@
+/*
+ * SPDX-License-Identifier: MIT
+ *
+ * ThorVG public API, from thorvg/thorvg v1.1.4.
+ */
+
 #ifndef _THORVG_H_
 #define _THORVG_H_
 
