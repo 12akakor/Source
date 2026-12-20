@@ -27,7 +27,8 @@ local addOnsDir = add-ons $(architecture) ;
 # AddFilesToPackage $(addOnsDir) accelerants
 # 	: $(SYSTEM_ADD_ONS_ACCELERANTS) ;
 AddFilesToPackage $(addOnsDir) Translators
-	: [ MultiArchDefaultGristFiles $(SYSTEM_ADD_ONS_TRANSLATORS) ] ;
+	: [ MultiArchDefaultGristFiles $(SYSTEM_ADD_ONS_TRANSLATORS)
+		$(SYSTEM_ADD_ONS_TRANSLATORS_SECONDARY) ] ;
 # AddFilesToPackage $(addOnsDir) locale catalogs
 # 	: $(SYSTEM_ADD_ONS_LOCALE_CATALOGS) ;
 #

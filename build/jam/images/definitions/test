@@ -87,3 +87,8 @@ SYSTEM_ADD_ONS_TRANSLATORS += [ FFilterByBuildFeatures
 	WebPTranslator@libwebp
 	WonderBrushTranslator
 ] ;
+
+# The secondary package ships the translator on gcc2 hybrid images.
+SYSTEM_ADD_ONS_TRANSLATORS_SECONDARY += [ FFilterByBuildFeatures
+	SVGTranslator@gcc2
+] ;
