@@ -8,6 +8,7 @@
 
 // ##### Include headers for your tests here #####
 #include "bmptranslator/BMPTranslatorTest.h"
+#include "epub/EPUBTranslatorTest.h"
 #include "pngtranslator/PNGTranslatorTest.h"
 #include "stxttranslator/STXTTranslatorTest.h"
 #include "tgatranslator/TGATranslatorTest.h"
@@ -20,6 +21,7 @@ getTestSuite()
 
 	// ##### Add test suites here #####
 	suite->addTest("BMPTranslator", BMPTranslatorTest::Suite());
+	suite->addTest("EPUBTranslator", EPUBTranslatorTest::Suite());
 	suite->addTest("PNGTranslator", PNGTranslatorTest::Suite());
 	suite->addTest("STXTTranslator", STXTTranslatorTest::Suite());
 	suite->addTest("TGATranslator", TGATranslatorTest::Suite());
