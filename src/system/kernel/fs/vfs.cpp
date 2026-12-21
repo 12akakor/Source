@@ -5052,6 +5052,8 @@ vfs_exec_io_context(io_context* context)
 		if (descriptor != NULL && fd_close_on_exec(context, i)) {
 			context->fds[i] = NULL;
 			context->num_used_fds--;
+			if (i < context->first_free_fd)
+				context->first_free_fd = i;
 
 			remove = true;
 		}
@@ -9651,6 +9653,9 @@ _user_read_link(int fd, const char* userPath, char* userBuffer,
 
 	char* path = pathBuffer.LockBuffer();
 	char* buffer = linkBuffer.LockBuffer();
+
+	if (bufferSize > B_PATH_NAME_LENGTH)
+		bufferSize = B_PATH_NAME_LENGTH;
 
 	if (userPath) {
 		if (!IS_USER_ADDRESS(userPath))

@@ -632,6 +632,19 @@ datalink_get_next_interface_address(net_interface* _interface,
 }
 
 
+static net_interface_address*
+datalink_select_source_address(net_route* route, const sockaddr* destination)
+{
+	if (route == NULL || route->interface_address == NULL)
+		return NULL;
+
+	InterfaceAddress* address = (InterfaceAddress*)route->interface_address;
+	Interface* interface = (Interface*)address->interface;
+	return interface->SourceAddressForDestination(address->domain, destination,
+		address);
+}
+
+
 static void
 datalink_put_interface_address(net_interface_address* address)
 {
@@ -979,6 +992,12 @@ interface_protocol_control(net_datalink_protocol* _protocol, int32 option,
 						->ifra_destination,
 					sizeof(sockaddr_storage));
 			}
+			if (status == B_OK) {
+				uint32 flags = address->flags & IFAF_USER_FLAGS;
+				status = copy_to_request(
+					&((struct ifaliasreq*)argument)->ifra_flags, &flags,
+					sizeof(flags));
+			}
 
 			address->ReleaseReference();
 
@@ -1175,7 +1194,8 @@ net_datalink_module_info gNetDatalinkModule = {
 	put_route,
 	register_route_info,
 	unregister_route_info,
-	update_route_info
+	update_route_info,
+	datalink_select_source_address
 };
 
 net_datalink_protocol_module_info gDatalinkInterfaceProtocolModule = {
