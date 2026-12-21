@@ -110,13 +110,70 @@ static std::string BuildEPUB(const char* mimetype = "application/epub+zip") {
 		"<p><img alt=\"Picture\"/> end.</p></body></html>\n");
 	return zip.Finish();
 }
+static std::string Utf16LE(const std::string& text) {
+	std::string out;
+	out += (char)0xff; out += (char)0xfe;
+	for (size_t i = 0; i < text.size(); i++) {
+		out += text[i]; out += '\0';
+	}
+	return out;
+}
+static std::string BuildFeatureEPUB() {
+	ZipBuilder zip;
+	zip.Add("mimetype", "application/epub+zip");
+	zip.Add("META-INF/container.xml",
+		"<?xml version=\"1.0\"?><container version=\"1.0\">"
+		"<rootfiles><rootfile full-path=\"OEBPS/content.opf\""
+		" media-type=\"application/oebps-package+xml\"/></rootfiles></container>");
+	zip.Add("OEBPS/content.opf",
+		"<package><manifest>"
+		"<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>"
+		"<item id=\"f1\" href=\"text/f1.xhtml\" media-type=\"application/xhtml+xml\"/>"
+		"<item id=\"skip\" href=\"text/skip.xhtml\" media-type=\"application/xhtml+xml\"/>"
+		"<item id=\"f2\" href=\"text/f2.xhtml\" media-type=\"application/xhtml+xml\"/>"
+		"</manifest><spine><itemref idref=\"f1\"/>"
+		"<itemref idref=\"skip\" linear=\"no\"/>"
+		"<itemref idref=\"f2\"/></spine></package>");
+	zip.Add("OEBPS/nav.xhtml",
+		"<html><body><nav epub:type=\"toc\"><ol>"
+		"<li><a href=\"text/f1.xhtml\">Part &amp; One</a><ol>"
+		"<li><a href=\"text/f2.xhtml\">Sub</a></li></ol></li>"
+		"</ol></nav></body></html>");
+	zip.Add("OEBPS/text/f1.xhtml", Utf16LE(
+		"<html><body><h1>Part &amp; One</h1>"
+		"<p>&nbsp;&CounterClockwiseContourIntegral;&NotEqualTilde; &fjlig;</p>"
+		"<p><img alt=\"Pic\"/></p>"
+		"<ul><li>One</li><li>Two<ul><li>Sub</li></ul></li></ul>"
+		"<ol><li>First</li><li>Second</li></ol>"
+		"<table><caption>Cap</caption>"
+		"<tr><th>Name</th><th>Val</th></tr>"
+		"<tr><td>A</td><td>1</td></tr></table>"
+		"</body></html>"));
+	zip.Add("OEBPS/text/skip.xhtml",
+		"<html><body><p>Hidden</p></body></html>");
+	zip.Add("OEBPS/text/f2.xhtml",
+		"<html><body><p>Second body.</p></body></html>");
+	return zip.Finish();
+}
 static const std::string& ExpectedText() {
 	static const std::string text =
 		"Contents\n\nChapter One\nSecond Chapter\n\nChapter One\n\n"
 		"Hello & welcome \xe2\x80\x94 caf\xc3\xa9.\n\n"
-		"Second paragraph with spaces.\n\nItem A\n\nItem B\n\n"
+		"Second paragraph with\xc2\xa0spaces.\n\n"
+		"\xe2\x80\xa2 Item A\n\xe2\x80\xa2 Item B\n\n"
 		"line 1\n  line 2\n\nSecond Chapter\n\nChapter two <text>.\n\n"
-		"Line one\nLine two\n\nend.\n";
+		"Line one\nLine two\n\n[Image: Picture] end.\n";
+	return text;
+}
+static const std::string& ExpectedFeatureText() {
+	static const std::string text =
+		"Contents\n\nPart & One\n  Sub\n\nPart & One\n\n"
+		"\xc2\xa0\xe2\x88\xb3\xe2\x89\x82\xcc\xb8 fj\n\n"
+		"[Image: Pic]\n\n"
+		"\xe2\x80\xa2 One\n\xe2\x80\xa2 Two\n  \xe2\x80\xa2 Sub\n\n"
+		"1. First\n2. Second\n\n"
+		"Cap\nName  Val\nA     1\n\n"
+		"Sub\n\nSecond body.\n";
 	return text;
 }
 static void Fill(BMallocIO& io, const std::string& data) {
@@ -270,6 +327,15 @@ void EPUBTranslatorTest::TranslateTest() {
 	font_family fixedFamily;
 	be_fixed_font->GetFamilyAndStyle(&fixedFamily, NULL);
 	CPPUNIT_ASSERT(strcmp(mono.family, fixedFamily) == 0);
+	NextSubTest();
+	Fill(input, BuildFeatureEPUB());
+	BMallocIO featureOutput;
+	CPPUNIT_ASSERT(roster->Translate(&input, NULL, NULL, &featureOutput,
+		B_TRANSLATOR_TEXT) == B_OK);
+	std::string feature((const char*)featureOutput.Buffer(),
+		featureOutput.BufferLength());
+	CPPUNIT_ASSERT(feature == ExpectedFeatureText());
+	CPPUNIT_ASSERT(feature.find("Hidden") == std::string::npos);
 	NextSubTest();
 	Fill(input, "not an epub");
 	BMallocIO rejected;
