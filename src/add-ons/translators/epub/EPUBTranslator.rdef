@@ -1,0 +1,16 @@
+/*
+ * Copyright 2026, The RenkuOS authors.
+ * Distributed under the terms of the MIT License.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+resource app_signature "application/x-vnd.Haiku-EPUBTranslator";
+resource app_version {
+	major  = 0,
+	middle = 1,
+	minor  = 0,
+	variety = B_APPV_FINAL,
+	internal = 0,
+	short_info = "0.1.0",
+	long_info  = "EPUB e-book translator add-on"
+};
