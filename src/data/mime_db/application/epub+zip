@@ -1,0 +1,23 @@
+/*
+ * Copyright 2026 Akakor. All rights reserved.
+ * Distributed under the terms of the MIT License.
+ * SPDX-License-Identifier: MIT
+ */
+
+resource(0, "BEOS:TYPE") #'MIMS' "application/x-vnd.Be-meta-mime";
+
+resource(1, "META:TYPE") "application/epub+zip";
+
+/* the first file in the archive, "mimetype", is stored */
+resource(2, "META:SNIFF_RULE") "0.80 [30] (\"mimetypeapplication/epub+zip\")";
+
+resource(3, "META:S:DESC") #'MSDC' "EPUB book";
+
+resource(4, "META:L:DESC") #'MLDC' "EPUB electronic book";
+
+resource(5, "META:PREF_APP") #'MSIG' "application/x-vnd.Haiku-StyledEdit";
+
+resource(6, "META:EXTENS") message(234) {
+	"extensions" = "epub",
+	"type" = "application/epub+zip"
+};
