@@ -14,6 +14,7 @@
 #include <TypeConstants.h>
 #include <limits.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <new>
 #include <string>
@@ -69,6 +70,77 @@ status_t WriteHeader(BPositionIO* target, Header& header) {
 		B_SWAP_HOST_TO_BENDIAN);
 	return status != B_OK ? status : WriteAll(target, &header, sizeof(header));
 }
+struct FlatRun {
+	int32 offset;
+	char family[64];
+	char style[64];
+	float size;
+	float shear;
+	uint16 face;
+	uint8 red, green, blue, alpha;
+	uint16 reserved;
+};
+struct FlatRuns {
+	uint32 magic, version;
+	int32 count;
+};
+typedef char FlatRunLayoutCheck[
+	sizeof(FlatRun) == 148 && sizeof(FlatRuns) == 12 ? 1 : -1];
+void FillFlatRun(FlatRun& run, const EPUBCore::StyleRun& style) {
+	memset(&run, 0, sizeof(run));
+	BFont font = (style.flags & EPUBCore::STYLE_MONO) ? be_fixed_font
+		: be_plain_font;
+	uint8 heading = style.heading <= 6 ? style.heading : 0;
+	static const float kHeadingScale[] = { 1.0f, 2.0f, 1.6f, 1.4f, 1.2f,
+		1.1f, 1.0f };
+	if (heading > 0) font.SetSize(font.Size() * kHeadingScale[heading]);
+	uint16 face = 0;
+	if ((style.flags & EPUBCore::STYLE_BOLD) != 0 || heading > 0)
+		face |= B_BOLD_FACE;
+	if ((style.flags & EPUBCore::STYLE_ITALIC) != 0) face |= B_ITALIC_FACE;
+	if ((style.flags & EPUBCore::STYLE_UNDERLINE) != 0)
+		face |= B_UNDERSCORE_FACE;
+	if ((style.flags & EPUBCore::STYLE_STRIKEOUT) != 0)
+		face |= B_STRIKEOUT_FACE;
+	if (face == 0) face = B_REGULAR_FACE;
+	font.SetFace(face);
+	font_family family; font_style fontStyle;
+	font.GetFamilyAndStyle(&family, &fontStyle);
+	memcpy(run.family, family, sizeof(family));
+	memcpy(run.style, fontStyle, sizeof(fontStyle));
+	run.offset = B_HOST_TO_BENDIAN_INT32((int32)style.offset);
+	run.size = B_HOST_TO_BENDIAN_FLOAT(font.Size());
+	run.shear = B_HOST_TO_BENDIAN_FLOAT(font.Shear());
+	run.face = B_HOST_TO_BENDIAN_INT16(face);
+	rgb_color color = ui_color(B_PANEL_TEXT_COLOR);
+	run.red = color.red; run.green = color.green; run.blue = color.blue;
+	run.alpha = 255;
+}
+status_t WriteStyles(BPositionIO* target, const std::vector<EPUBCore::StyleRun>& styles,
+	size_t textSize) {
+	if (styles.empty()) return B_OK;
+	size_t count = styles.size();
+	size_t size = sizeof(FlatRuns) + count * sizeof(FlatRun);
+	uint8_t* buffer = (uint8_t*)malloc(size);
+	if (buffer == NULL) return B_NO_MEMORY;
+	FlatRuns* array = (FlatRuns*)buffer;
+	FlatRun* runs = (FlatRun*)(buffer + sizeof(FlatRuns));
+	array->magic = B_HOST_TO_BENDIAN_INT32('Ali!');
+	array->version = 0;
+	array->count = B_HOST_TO_BENDIAN_INT32((int32)count);
+	for (size_t i = 0; i < count; i++) FillFlatRun(runs[i], styles[i]);
+	TranslatorStyledTextStyleHeader header;
+	memset(&header, 0, sizeof(header));
+	header.header.magic = 'STYL';
+	header.header.header_size = sizeof(header);
+	header.header.data_size = (uint32)size;
+	header.apply_offset = 0;
+	header.apply_length = (uint32)textSize;
+	status_t status = WriteHeader(target, header);
+	if (status == B_OK) status = WriteAll(target, buffer, size);
+	free(buffer);
+	return status;
+}
 }	// namespace
 EPUBTranslator::EPUBTranslator()
 	:
@@ -107,11 +179,13 @@ status_t EPUBTranslator::DerivedTranslate(BPositionIO* source,
 	if (outType != B_TRANSLATOR_TEXT && outType != B_STYLED_TEXT_FORMAT)
 		return B_NO_TRANSLATOR;
 	std::string data, text;
+	std::vector<EPUBCore::StyleRun> styles;
 	status_t status = ReadSource(source, data);
 	if (status != B_OK) return status;
 	if (!EPUBCore::IsEPUB((const uint8_t*)data.data(), data.size()))
 		return B_NO_TRANSLATOR;
-	if (!EPUBCore::ExtractText((const uint8_t*)data.data(), data.size(), text))
+	if (!EPUBCore::ExtractText((const uint8_t*)data.data(), data.size(), text,
+			&styles))
 		return B_BAD_DATA;
 	if (outType == B_TRANSLATOR_TEXT)
 		return WriteAll(target, text.data(), text.size());
@@ -131,7 +205,9 @@ status_t EPUBTranslator::DerivedTranslate(BPositionIO* source,
 	if (status != B_OK) return status;
 	status = WriteHeader(target, textHeader);
 	if (status != B_OK) return status;
-	return WriteAll(target, text.data(), text.size());
+	status = WriteAll(target, text.data(), text.size());
+	if (status != B_OK) return status;
+	return WriteStyles(target, styles, text.size());
 }
 BTranslator* make_nth_translator(int32 n, image_id /*you*/, uint32 /*flags*/,
 	...)

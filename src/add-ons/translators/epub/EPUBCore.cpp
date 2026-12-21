@@ -16,6 +16,7 @@ namespace EPUBCore {
 namespace {
 const size_t kMaxEntries = 4096, kMaxEntrySize = 16 * 1024 * 1024;
 const size_t kMaxTextSize = 16 * 1024 * 1024, kNoPosition = (size_t)-1;
+const size_t kMaxStyleRuns = 65536, kMaxTocEntries = 1024;
 uint16_t Read16(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 uint32_t Read32(const uint8_t* p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
 bool IsSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'; }
@@ -99,7 +100,7 @@ bool GetAttr(const std::string& attrs, const char* wanted,
 		while (i < n && (quote ? attrs[i] != quote : !IsSpace(attrs[i]))) i++;
 		std::string raw = attrs.substr(start, i - start);
 		if (quote && i < n) i++;
-		if (EqualsIgnoreCase(name, wanted)) { value = DecodeEntities(raw); return true; }
+		if (EqualsIgnoreCase(LocalName(name), wanted)) { value = DecodeEntities(raw); return true; }
 	}
 	return false;
 }
@@ -284,44 +285,77 @@ std::string ResolvePath(const std::string& baseDir, const std::string& href) {
 	}
 	return result;
 }
+void PushStyle(std::vector<StyleRun>& runs, const StyleRun& run) {
+	if (!runs.empty() && runs.back().flags == run.flags
+		&& runs.back().heading == run.heading)
+		return;
+	runs.push_back(run);
+}
+void AppendRuns(std::vector<StyleRun>& out, const std::vector<StyleRun>& in,
+	size_t shift) {
+	for (size_t i = 0; i < in.size(); i++) {
+		StyleRun run = in[i]; run.offset += shift; PushStyle(out, run);
+	}
+}
 class TextBuilder {
 public:
-	TextBuilder() : fBreaks(0), fSpace(false), fPre(false) {}
+	TextBuilder(std::vector<StyleRun>* styles)
+		: fBreaks(0), fSpace(false), fPre(false), fFlags(0), fHeading(0),
+			fStyles(styles) {}
+	void SetStyle(uint8_t flags, uint8_t heading) { fFlags = flags; fHeading = heading; }
 	void SetPre(bool pre) { fPre = pre; }
 	void RequestBreak(int count) {
 		if (count > fBreaks) fBreaks = count;
 		fSpace = false;
 	}
 	void RequestSpace() { if (fBreaks == 0) fSpace = true; }
+	void TrimEnd() {
+		while (!fOut.empty() && (fOut[fOut.size() - 1] == ' '
+				|| fOut[fOut.size() - 1] == '\t')) {
+			fOut.erase(fOut.size() - 1);
+			if (fStyles != NULL)
+				while (!fStyles->empty()
+					&& fStyles->back().offset >= fOut.size())
+					fStyles->pop_back();
+		}
+	}
+	void Put(char c) {
+		if (fStyles != NULL && fStyles->size() < kMaxStyleRuns
+			&& (fStyles->empty() || fStyles->back().flags != fFlags
+				|| fStyles->back().heading != fHeading)) {
+			StyleRun run; run.offset = fOut.size(); run.flags = fFlags;
+			run.heading = fHeading; fStyles->push_back(run);
+		}
+		fOut += c;
+	}
 	void FlushPending() {
 		if (fBreaks > 0) {
-			while (!fOut.empty() && (fOut[fOut.size() - 1] == ' '
-					|| fOut[fOut.size() - 1] == '\t'))
-				fOut.erase(fOut.size() - 1);
+			TrimEnd();
 			size_t existing = 0;
 			for (size_t i = fOut.size(); i > 0 && fOut[i - 1] == '\n'; i--)
 				existing++;
 			while (!fOut.empty() && existing < (size_t)fBreaks && existing < 2)
-				fOut += '\n', existing++;
+				Put('\n'), existing++;
 			fBreaks = 0; fSpace = false;
 		}
 		if (fSpace && !fOut.empty()) {
 			char last = fOut[fOut.size() - 1];
-			if (last != '\n' && last != ' ' && last != '\t') fOut += ' ';
+			if (last != '\n' && last != ' ' && last != '\t') Put(' ');
 		}
 		fSpace = false;
 	}
 	void AppendChar(char c) {
 		if (!fPre && IsSpace(c)) { RequestSpace(); return; }
-		FlushPending(); fOut += c;
+		FlushPending(); Put(c);
 	}
 	void AppendLiteral(const std::string& text) {
-		if (fPre) { FlushPending(); fOut += text; }
+		if (fPre) { FlushPending(); for (size_t i = 0; i < text.size(); i++) Put(text[i]); }
 		else for (size_t i = 0; i < text.size(); i++) AppendChar(text[i]);
 	}
 	const std::string& Output() const { return fOut; }
 private:
-	int fBreaks; bool fSpace, fPre; std::string fOut;
+	int fBreaks; bool fSpace, fPre; uint8_t fFlags, fHeading;
+	std::vector<StyleRun>* fStyles; std::string fOut;
 };
 void AppendText(TextBuilder& builder, const std::string& raw) {
 	for (size_t i = 0; i < raw.size();) {
@@ -349,15 +383,11 @@ bool IsBlockTag(const std::string& name) {
 		if (name == kBlocks[i]) return true;
 	return false;
 }
-void TrimWhitespace(std::string& text) {
-	size_t start = 0, end = text.size();
-	while (start < end && IsSpace(text[start])) start++;
-	while (end > start && IsSpace(text[end - 1])) end--;
-	text = text.substr(start, end - start);
-}
-void HtmlToText(const std::string& html, std::string& out) {
-	TextBuilder builder; int skip = 0; std::string skipName;
-	size_t pos = 0; Tag tag;
+void HtmlToText(const std::string& html, std::string& out,
+	std::vector<StyleRun>* styles) {
+	TextBuilder builder(styles); int skip = 0, bold = 0, italic = 0;
+	int underline = 0, strike = 0, mono = 0; uint8_t heading = 0;
+	std::string skipName; size_t pos = 0; Tag tag;
 	while (pos < html.size()) {
 		size_t lt = html.find('<', pos);
 		if (lt == std::string::npos) {
@@ -377,32 +407,178 @@ void HtmlToText(const std::string& html, std::string& out) {
 				skip = 0, skipName.clear();
 			continue;
 		}
-		if (!tag.closing && !tag.selfClosing && (name == "head"
-				|| name == "script" || name == "style" || name == "svg"))
-			skip = 1, skipName = name;
-		else if (name == "pre") {
-			if (tag.closing) builder.SetPre(false), builder.RequestBreak(2);
-			else if (!tag.selfClosing)
-				builder.RequestBreak(2), builder.SetPre(true);
+		bool opening = !tag.closing && !tag.selfClosing;
+		if (opening && (name == "head" || name == "script"
+				|| name == "style" || name == "svg")) {
+			skip = 1; skipName = name; continue;
+		}
+		if (name == "pre") {
+			if (tag.closing) {
+				if (mono > 0) mono--;
+				builder.SetPre(false); builder.RequestBreak(2);
+			} else if (!tag.selfClosing) {
+				mono++; builder.RequestBreak(2); builder.SetPre(true);
+			}
 		} else if (name == "br") builder.RequestBreak(1);
 		else if (name == "td" || name == "th") builder.RequestSpace();
 		else if (IsBlockTag(name)) builder.RequestBreak(2);
+		if (tag.closing || opening) {
+			int delta = tag.closing ? -1 : 1;
+			if (name == "b" || name == "strong") bold += delta;
+			else if (name == "i" || name == "em") italic += delta;
+			else if (name == "u" || name == "ins") underline += delta;
+			else if (name == "s" || name == "strike" || name == "del") strike += delta;
+			else if (name == "code" || name == "tt" || name == "kbd"
+				|| name == "samp") mono += delta;
+			else if (name.size() == 2 && name[0] == 'h'
+				&& name[1] >= '1' && name[1] <= '6') {
+				if (tag.closing) heading = 0;
+				else heading = (uint8_t)(name[1] - '0');
+			}
+			if (bold < 0) bold = 0; if (italic < 0) italic = 0;
+			if (underline < 0) underline = 0; if (strike < 0) strike = 0;
+			if (mono < 0) mono = 0;
+			uint8_t flags = 0;
+			if (bold > 0) flags |= STYLE_BOLD;
+			if (italic > 0) flags |= STYLE_ITALIC;
+			if (underline > 0) flags |= STYLE_UNDERLINE;
+			if (strike > 0) flags |= STYLE_STRIKEOUT;
+			if (mono > 0) flags |= STYLE_MONO;
+			builder.SetStyle(flags, heading);
+		}
 	}
 	builder.RequestBreak(2); builder.FlushPending();
-	out = builder.Output(); TrimWhitespace(out);
+	out = builder.Output();
+	size_t start = 0, end = out.size();
+	while (start < end && IsSpace(out[start])) start++;
+	while (end > start && IsSpace(out[end - 1])) end--;
+	out = out.substr(start, end - start);
+	if (styles != NULL) {
+		std::vector<StyleRun> adjusted;
+		for (size_t i = 0; i < styles->size(); i++) {
+			StyleRun run = (*styles)[i];
+			if (run.offset >= end) continue;
+			run.offset = run.offset > start ? run.offset - start : 0;
+			PushStyle(adjusted, run);
+		}
+		styles->swap(adjusted);
+	}
 }
 struct ManifestItem {
-	std::string id, href, mediaType;
+	std::string id, href, mediaType, properties;
 };
 bool IsXHTML(const std::string& mediaType) {
 	std::string type = LowerString(mediaType);
 	return type == "application/xhtml+xml" || type == "text/html"
 		|| type == "application/xml" || type == "text/xml";
 }
+std::string DirectoryOf(const std::string& path) {
+	size_t slash = path.find_last_of('/');
+	return slash == std::string::npos ? std::string() : path.substr(0, slash);
+}
+bool HasToken(const std::string& value, const char* token) {
+	size_t i = 0;
+	while (i < value.size()) {
+		while (i < value.size() && IsSpace(value[i])) i++;
+		size_t start = i;
+		while (i < value.size() && !IsSpace(value[i])) i++;
+		if (i > start && EqualsIgnoreCase(value.substr(start, i - start), token))
+			return true;
+	}
+	return false;
+}
+std::string NormalizeLabel(const std::string& raw) {
+	std::string decoded = DecodeEntities(raw), out;
+	for (size_t i = 0; i < decoded.size(); i++) {
+		char c = decoded[i];
+		if (IsSpace(c)) {
+			if (!out.empty() && out[out.size() - 1] != ' ') out += ' ';
+		} else out += c;
+	}
+	if (!out.empty() && out[out.size() - 1] == ' ') out.erase(out.size() - 1);
+	return out;
+}
+std::string ReadTextUntilClose(const std::string& html, size_t& pos,
+	const std::string& name) {
+	std::string raw; Tag tag;
+	while (pos < html.size()) {
+		size_t before = pos, lt = html.find('<', pos);
+		if (lt == std::string::npos) {
+			raw.append(html, before, std::string::npos);
+			pos = html.size(); break;
+		}
+		raw.append(html, before, lt - before); pos = lt;
+		if (!NextTag(html, pos, tag)) break;
+		if (tag.closing && LocalName(tag.name) == name) break;
+	}
+	return NormalizeLabel(raw);
+}
+struct TocEntry {
+	std::string title, path;
+};
+void ParseNav(const std::string& html, const std::string& navPath,
+	std::vector<TocEntry>& toc) {
+	size_t pos = 0; Tag tag; bool inToc = false; int depth = 0;
+	std::string base = DirectoryOf(navPath);
+	while (NextTag(html, pos, tag)) {
+		std::string name = LocalName(tag.name);
+		if (name == "nav") {
+			if (!tag.closing && !tag.selfClosing) {
+				std::string type;
+				if (!inToc && GetAttr(tag.attrs, "type", type)
+					&& EqualsIgnoreCase(type, "toc")) {
+					inToc = true; depth = 1;
+				} else if (inToc) depth++;
+			} else if (tag.closing && inToc) {
+				if (--depth == 0) break;
+			}
+		} else if (inToc && name == "a" && !tag.closing && !tag.selfClosing) {
+			std::string href;
+			if (GetAttr(tag.attrs, "href", href)) {
+				std::string title = ReadTextUntilClose(html, pos, "a");
+				if (!title.empty() && toc.size() < kMaxTocEntries) {
+					TocEntry entry; entry.title = title;
+					entry.path = ResolvePath(base, href); toc.push_back(entry);
+				}
+			}
+		}
+	}
+}
+void ParseNCX(const std::string& xml, const std::string& ncxPath,
+	std::vector<TocEntry>& toc) {
+	size_t pos = 0; Tag tag; std::string title, base = DirectoryOf(ncxPath);
+	bool inMap = false;
+	while (NextTag(xml, pos, tag)) {
+		std::string name = LocalName(tag.name);
+		if (name == "navmap") {
+			inMap = !tag.closing && !tag.selfClosing;
+			continue;
+		}
+		if (!inMap || tag.closing) continue;
+		if (name == "text" && !tag.selfClosing)
+			title = ReadTextUntilClose(xml, pos, "text");
+		else if (name == "content") {
+			std::string src;
+			if (!title.empty() && GetAttr(tag.attrs, "src", src)
+				&& toc.size() < kMaxTocEntries) {
+				TocEntry entry; entry.title = title;
+				entry.path = ResolvePath(base, src); toc.push_back(entry);
+				title.clear();
+			}
+		}
+	}
+}
+bool StartsWithIgnoreCase(const std::string& text, const std::string& prefix) {
+	if (prefix.empty() || text.size() < prefix.size()) return false;
+	for (size_t i = 0; i < prefix.size(); i++)
+		if (Lower(text[i]) != Lower(prefix[i])) return false;
+	return true;
+}
 bool ParseOPF(const std::string& opf, const std::string& opfPath,
-	const Zip& zip, std::string& text) {
+	const Zip& zip, std::string& text, std::vector<StyleRun>* styles) {
 	std::vector<ManifestItem> manifest; std::map<std::string, size_t> byId;
-	std::vector<std::string> spine; size_t pos = 0; Tag tag;
+	std::vector<std::string> spine; std::string spineToc;
+	size_t pos = 0; Tag tag;
 	while (NextTag(opf, pos, tag)) {
 		if (tag.closing) continue;
 		std::string name = LocalName(tag.name);
@@ -411,13 +587,14 @@ bool ParseOPF(const std::string& opf, const std::string& opfPath,
 			GetAttr(tag.attrs, "id", item.id);
 			GetAttr(tag.attrs, "href", item.href);
 			GetAttr(tag.attrs, "media-type", item.mediaType);
+			GetAttr(tag.attrs, "properties", item.properties);
 			if (!item.id.empty() && !item.href.empty()) {
 				byId[item.id] = manifest.size(); manifest.push_back(item);
 			}
 		} else if (name == "itemref") {
 			std::string idref;
 			if (GetAttr(tag.attrs, "idref", idref)) spine.push_back(idref);
-		}
+		} else if (name == "spine") GetAttr(tag.attrs, "toc", spineToc);
 	}
 	std::vector<size_t> documents;
 	for (size_t i = 0; i < spine.size(); i++) {
@@ -427,31 +604,102 @@ bool ParseOPF(const std::string& opf, const std::string& opfPath,
 	}
 	if (documents.empty()) for (size_t i = 0; i < manifest.size(); i++)
 		if (IsXHTML(manifest[i].mediaType)) documents.push_back(i);
-	size_t slash = opfPath.find_last_of('/');
-	std::string baseDir = slash == std::string::npos ? std::string()
-		: opfPath.substr(0, slash), result;
+	std::string baseDir = DirectoryOf(opfPath);
+	std::vector<TocEntry> toc;
+	for (size_t i = 0; i < manifest.size() && toc.empty(); i++) {
+		if (!HasToken(manifest[i].properties, "nav")) continue;
+		std::string path = ResolvePath(baseDir, manifest[i].href), nav;
+		if (!zip.Read(path, nav)) continue;
+		if (nav.size() >= 3 && (uint8_t)nav[0] == 0xef
+			&& (uint8_t)nav[1] == 0xbb && (uint8_t)nav[2] == 0xbf)
+			nav.erase(0, 3);
+		ParseNav(nav, path, toc);
+	}
+	if (toc.empty()) {
+		size_t ncxIndex = manifest.size();
+		std::map<std::string, size_t>::const_iterator it = byId.find(spineToc);
+		if (!spineToc.empty() && it != byId.end()) ncxIndex = it->second;
+		else for (size_t i = 0; i < manifest.size(); i++)
+			if (EqualsIgnoreCase(manifest[i].mediaType,
+					"application/x-dtbncx+xml")) { ncxIndex = i; break; }
+		if (ncxIndex < manifest.size()) {
+			std::string path = ResolvePath(baseDir, manifest[ncxIndex].href), ncx;
+			if (zip.Read(path, ncx)) {
+				if (ncx.size() >= 3 && (uint8_t)ncx[0] == 0xef
+					&& (uint8_t)ncx[1] == 0xbb && (uint8_t)ncx[2] == 0xbf)
+					ncx.erase(0, 3);
+				ParseNCX(ncx, path, toc);
+			}
+		}
+	}
+	std::map<std::string, std::string> chapterTitles;
+	for (size_t i = 0; i < toc.size(); i++)
+		if (chapterTitles.find(toc[i].path) == chapterTitles.end())
+			chapterTitles[toc[i].path] = toc[i].title;
+	std::string result; std::vector<StyleRun> resultStyles;
+	if (toc.size() > 1) {
+		result = "Contents\n\n";
+		if (styles != NULL) {
+			StyleRun headingRun; headingRun.offset = 0; headingRun.flags = 0;
+			headingRun.heading = 1; resultStyles.push_back(headingRun);
+			StyleRun bodyRun; bodyRun.offset = result.size(); bodyRun.flags = 0;
+			bodyRun.heading = 0; resultStyles.push_back(bodyRun);
+		}
+		bool first = true;
+		for (size_t i = 0; i < toc.size(); i++) {
+			if (toc[i].title.empty()) continue;
+			if (!first) result += '\n';
+			if (result.size() + toc[i].title.size() > kMaxTextSize) return false;
+			result += toc[i].title; first = false;
+		}
+	}
 	size_t read = 0;
 	for (size_t i = 0; i < documents.size(); i++) {
-		std::string document, chapter;
-		if (!zip.Read(ResolvePath(baseDir, manifest[documents[i]].href),
-				document))
-			continue;
+		std::string document, chapter; std::vector<StyleRun> chapterStyles;
+		std::string path = ResolvePath(baseDir, manifest[documents[i]].href);
+		if (!zip.Read(path, document)) continue;
 		read++;
 		if (document.size() >= 3 && (uint8_t)document[0] == 0xef
 			&& (uint8_t)document[1] == 0xbb && (uint8_t)document[2] == 0xbf)
 			document.erase(0, 3);
-		HtmlToText(document, chapter);
+		HtmlToText(document, chapter, styles != NULL ? &chapterStyles : NULL);
 		if (chapter.empty()) continue;
-		if (!result.empty()) {
-			if (result.size() + 2 > kMaxTextSize) return false;
-			result += "\n\n";
+		std::map<std::string, std::string>::const_iterator titleIt
+			= chapterTitles.find(path);
+		if (titleIt != chapterTitles.end()
+			&& !StartsWithIgnoreCase(chapter, titleIt->second)) {
+			std::string combined = titleIt->second + "\n\n" + chapter;
+			if (styles != NULL) {
+				std::vector<StyleRun> combinedStyles;
+				StyleRun headingRun; headingRun.offset = 0; headingRun.flags = 0;
+				headingRun.heading = 1; PushStyle(combinedStyles, headingRun);
+				AppendRuns(combinedStyles, chapterStyles,
+					titleIt->second.size() + 2);
+				chapterStyles.swap(combinedStyles);
+			}
+			chapter.swap(combined);
 		}
-		if (result.size() + chapter.size() > kMaxTextSize) return false;
+		size_t separator = result.empty() ? 0 : 2;
+		if (result.size() + separator + chapter.size() > kMaxTextSize)
+			return false;
+		if (styles != NULL) {
+			size_t chapterStart = result.size() + separator;
+			if (separator > 0 && !resultStyles.empty()
+				&& (resultStyles.back().flags != 0
+					|| resultStyles.back().heading != 0)) {
+				StyleRun bodyRun; bodyRun.offset = result.size();
+				bodyRun.flags = 0; bodyRun.heading = 0;
+				PushStyle(resultStyles, bodyRun);
+			}
+			AppendRuns(resultStyles, chapterStyles, chapterStart);
+		}
+		if (separator > 0) result += "\n\n";
 		result += chapter;
 	}
 	if (read == 0) return false;
 	if (!result.empty()) result += '\n';
 	text = result;
+	if (styles != NULL) styles->swap(resultStyles);
 	return true;
 }
 }	// namespace
@@ -473,8 +721,10 @@ bool IsEPUB(const uint8_t* data, size_t size) {
 	}
 	return false;
 }
-bool ExtractText(const uint8_t* data, size_t size, std::string& text) {
+bool ExtractText(const uint8_t* data, size_t size, std::string& text,
+	std::vector<StyleRun>* styles) {
 	text.clear();
+	if (styles != NULL) styles->clear();
 	if (data == NULL || size == 0) return false;
 	Zip zip;
 	if (!zip.Open(data, size)) return false;
@@ -498,6 +748,6 @@ bool ExtractText(const uint8_t* data, size_t size, std::string& text) {
 		}
 	}
 	if (opfPath.empty() || !zip.Read(opfPath, opf)) return false;
-	return ParseOPF(opf, opfPath, zip, text);
+	return ParseOPF(opf, opfPath, zip, text, styles);
 }
 }	// namespace EPUBCore
