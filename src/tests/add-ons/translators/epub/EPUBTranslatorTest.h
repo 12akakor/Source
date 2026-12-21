@@ -14,5 +14,6 @@ public:
 	void IdentifyTest();
 	void TranslateTest();
 	void LoadAddOnTest();
+	void OptionsTest();
 };
 #endif	// EPUB_TRANSLATOR_TEST_H
