@@ -687,4 +687,11 @@ struct SvgParserContext
     void clear(bool all);
 };
 
+//Local change: a small document can expand without bound through nested <use>,
+//masks, clip paths and patterns. Every parsed, cloned and built node is paid
+//from this budget; once it is spent the expansion stops. The caller sets it
+//before loading and refuses the picture when nothing is left.
+extern uint32_t svgNodeBudget;
+bool svgSpend(const SvgNode* node);
+
 #endif

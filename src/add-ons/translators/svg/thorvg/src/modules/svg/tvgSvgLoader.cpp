@@ -3305,6 +3305,27 @@ static void _copyAttr(SvgNode* to, const SvgNode* from)
 }
 
 
+uint32_t svgNodeBudget = 0;
+
+
+bool svgSpend(const SvgNode* node)
+{
+    //long data costs more, as it is copied along with the node
+    size_t cost = 1;
+    if (node && node->type == SvgNodeType::Path && node->node.path.path) cost += strlen(node->node.path.path) / 64;
+    else if (node && node->type == SvgNodeType::Polygon) cost += node->node.polygon.pts.count / 16;
+    else if (node && node->type == SvgNodeType::Polyline) cost += node->node.polyline.pts.count / 16;
+    else if (node && node->type == SvgNodeType::Image && node->node.image.href) cost += strlen(node->node.image.href) / 64;
+
+    if (cost >= svgNodeBudget) {
+        svgNodeBudget = 0;
+        return false;
+    }
+    svgNodeBudget -= cost;
+    return true;
+}
+
+
 static void _cloneNode(SvgNode* from, SvgNode* parent, int depth)
 {
     /* Exception handling: Prevent invalid SVG data input.
@@ -3316,6 +3337,7 @@ static void _cloneNode(SvgNode* from, SvgNode* parent, int depth)
 
     SvgNode* newNode;
     if (!from || !parent || from == parent) return;
+    if (!svgSpend(from)) return;
 
     newNode = _createNode(parent, from->type);
     if (!newNode) return;
@@ -3835,6 +3857,7 @@ static void _svgLoaderParserXmlCssStyle(SvgParserContext* ctx, const char* conte
 static bool _svgLoaderParser(void* data, XMLType type, const char* content, unsigned int length)
 {
     SvgParserContext* ctx = (SvgParserContext*)data;
+    if (!svgSpend(nullptr)) return false;
 
     switch (type) {
         case XMLType::Open: {

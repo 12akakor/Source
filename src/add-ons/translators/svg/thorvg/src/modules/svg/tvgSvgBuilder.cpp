@@ -334,6 +334,7 @@ static bool _clipperUnion(SvgParserContext& ctx, Paint* content, const SvgNode* 
     Paint* unionRegion = nullptr;
     Scene* scene = nullptr;
     for (auto& p : clipNode->child) {
+        if (!svgSpend(p)) break;
         auto child = Shape::gen();
         Paint* clipped = nullptr;
         if (!_appendClipChild(ctx, p, child, vBox, svgPath, &clipped)) {
@@ -1265,6 +1266,7 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
     if (!node->style->display || node->style->opacity == 0) return scene;
 
     for (auto child : node->child) {
+        if (!svgSpend(child)) break;
         Paint* paint = nullptr;
         if (child->type == SvgNodeType::ClipPath || child->type == SvgNodeType::Filter || child->type == SvgNodeType::Pattern) continue;
         if (_isGroupType(child->type)) {
@@ -1308,6 +1310,7 @@ static Paint* _buildBaseTile(SvgParserContext& ctx, SvgNode* patternNode, const 
     Paint* paint = nullptr;
     Scene* tileScene = nullptr;
     for (auto& p : patternNode->child) {
+        if (!svgSpend(p)) break;
         auto child = _buildPatternChild(ctx, p, vBox, svgPath);
         if (!child) continue;
         if (!paint && !tileScene) {
@@ -1398,7 +1401,15 @@ static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* n
 
     pat.applying = true;
 
+    auto budget = svgNodeBudget;
     auto base = _buildBaseTile(ctx, patternNode, vBox, svgPath);
+    //every tile is a copy of the base
+    auto tiles = uint64_t(rows > 0 ? rows : 0) * uint64_t(cols > 0 ? cols : 0);
+    auto cost = tiles * (budget - svgNodeBudget);
+    if (tiles > svgNodeBudget || cost >= svgNodeBudget) {
+        svgNodeBudget = 0;
+        rows = 0;
+    } else svgNodeBudget -= uint32_t(cost);
     auto tilesScene = Scene::gen();
     if (base) {
         for (int r = 0; r < rows; ++r) {
