@@ -46,6 +46,60 @@ void AppendUtf8(std::string& out, uint32_t cp) {
 	buffer[0] = (char)((length == 2 ? 0xc0 : length == 3 ? 0xe0 : 0xf0) | cp);
 	out.append(buffer, length);
 }
+uint32_t Windows1252Codepoint(uint8_t byte) {
+	static const uint16_t kTable[32] = {
+		0x20ac, 0x0081, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
+		0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008d, 0x017d, 0x008f,
+		0x0090, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+		0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x009d, 0x017e, 0x0178
+	};
+	return byte >= 0x80 && byte <= 0x9f ? kTable[byte - 0x80] : byte;
+}
+void DecodeWindows1252(const std::string& raw, std::string& out) {
+	out.clear();
+	out.reserve(raw.size() * 3 / 2);
+	for (size_t i = 0; i < raw.size(); i++)
+		AppendUtf8(out, Windows1252Codepoint((uint8_t)raw[i]));
+}
+bool IsValidUtf8(const std::string& text) {
+	for (size_t i = 0; i < text.size();) {
+		uint8_t b = (uint8_t)text[i];
+		if (b < 0x80) { i++; continue; }
+		size_t length;
+		uint32_t cp;
+		if (b >= 0xc2 && b <= 0xdf) { length = 2; cp = b & 0x1f; }
+		else if (b >= 0xe0 && b <= 0xef) { length = 3; cp = b & 0x0f; }
+		else if (b >= 0xf0 && b <= 0xf4) { length = 4; cp = b & 0x07; }
+		else return false;
+		if (i + length > text.size()) return false;
+		for (size_t k = 1; k < length; k++) {
+			uint8_t c = (uint8_t)text[i + k];
+			if ((c & 0xc0) != 0x80) return false;
+			cp = (cp << 6) | (c & 0x3f);
+		}
+		if ((length == 3 && cp < 0x800) || (length == 4 && cp < 0x10000)
+			|| cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))
+			return false;
+		i += length;
+	}
+	return true;
+}
+std::string DeclaredEncoding(const std::string& raw) {
+	size_t limit = raw.size() < 512 ? raw.size() : 512;
+	std::string head = LowerString(raw.substr(0, limit));
+	size_t pos = head.find("encoding");
+	if (pos == std::string::npos) return std::string();
+	pos = head.find('=', pos + 8);
+	if (pos == std::string::npos) return std::string();
+	pos++;
+	while (pos < head.size() && IsSpace(head[pos])) pos++;
+	if (pos >= head.size()) return std::string();
+	char quote = head[pos];
+	if (quote != '"' && quote != '\'') return std::string();
+	size_t end = head.find(quote, pos + 1);
+	if (end == std::string::npos) return std::string();
+	return head.substr(pos + 1, end - pos - 1);
+}
 bool DecodeText(const std::string& raw, std::string& out) {
 	size_t i = 0; bool le = false, be = false;
 	if (raw.size() >= 3 && (uint8_t)raw[0] == 0xef
@@ -64,7 +118,16 @@ bool DecodeText(const std::string& raw, std::string& out) {
 		&& raw[2] == '\0' && raw[3] == '?') {
 		be = true;
 	}
-	if (!le && !be) { out = raw; return true; }
+	if (!le && !be) {
+		std::string encoding = DeclaredEncoding(raw);
+		if (encoding == "windows-1252" || encoding == "cp1252"
+			|| encoding == "iso-8859-1" || encoding == "latin1"
+			|| encoding == "latin-1" || !IsValidUtf8(raw)) {
+			DecodeWindows1252(raw, out);
+			return true;
+		}
+		out = raw; return true;
+	}
 	if ((raw.size() - i) % 2 != 0) return false;
 	out.clear(); out.reserve((raw.size() - i) / 2);
 	for (; i + 1 < raw.size(); i += 2) {
@@ -98,6 +161,8 @@ bool DecodeEntity(const std::string& name, std::string& out) {
 			if (cp > 0x10ffff) return false;
 		}
 		if (i == start || cp == 0 || (cp >= 0xd800 && cp <= 0xdfff)) return false;
+		if (cp >= 0x80 && cp <= 0x9f)
+			cp = Windows1252Codepoint((uint8_t)cp);
 		AppendUtf8(out, cp); return true;
 	}
 	size_t low = 0, high = sizeof(kHTMLEntities) / sizeof(kHTMLEntities[0]);
@@ -445,8 +510,55 @@ bool IsBlockTag(const std::string& name) {
 		if (name == kBlocks[i]) return true;
 	return false;
 }
+bool ExtractElement(const std::string& html, size_t& pos,
+	const std::string& name, std::string& inner);
+bool HasToken(const std::string& value, const char* token) {
+	size_t i = 0;
+	while (i < value.size()) {
+		while (i < value.size() && IsSpace(value[i])) i++;
+		size_t start = i;
+		while (i < value.size() && !IsSpace(value[i])) i++;
+		if (i > start && EqualsIgnoreCase(value.substr(start, i - start), token))
+			return true;
+	}
+	return false;
+}
+bool IsFootnoteDefinition(const std::string& attrs) {
+	std::string type, role;
+	GetAttr(attrs, "type", type);
+	GetAttr(attrs, "role", role);
+	return HasToken(type, "footnote") || HasToken(type, "endnote")
+		|| HasToken(type, "rearnote") || HasToken(role, "doc-footnote")
+		|| HasToken(role, "doc-endnote");
+}
+void CollectFootnotes(const std::string& html,
+	std::map<std::string, std::string>& definitions,
+	std::map<std::string, bool>& references) {
+	size_t pos = 0; Tag tag;
+	while (NextTag(html, pos, tag)) {
+		if (tag.closing || tag.selfClosing) continue;
+		std::string name = LocalName(tag.name);
+		if (name == "a") {
+			std::string href;
+			if (GetAttr(tag.attrs, "href", href) && href.size() > 1
+				&& href[0] == '#')
+				references[href.substr(1)] = true;
+		}
+		std::string id;
+		if (GetAttr(tag.attrs, "id", id) && !id.empty()
+			&& IsFootnoteDefinition(tag.attrs)) {
+			std::string inner;
+			size_t contentPos = pos;
+			ExtractElement(html, contentPos, name, inner);
+			definitions[id] = inner;
+		}
+	}
+}
+std::string ReadTextUntilClose(const std::string& html, size_t& pos,
+	const std::string& name);
 void HtmlToText(const std::string& html, std::string& out,
-	std::vector<StyleRun>* styles, int depth);
+	std::vector<StyleRun>* styles, int depth,
+	int footnoteMode = Options::FOOTNOTES_INLINE);
 bool ExtractElement(const std::string& html, size_t& pos,
 	const std::string& name, std::string& inner) {
 	size_t contentStart = pos, scan = pos;
@@ -600,11 +712,18 @@ void RenderTable(const std::string& inner, TextBuilder& builder, int depth) {
 	builder.AppendRaw(rendered);
 	builder.RequestBreak(2);
 }
+struct Endnote {
+	std::string label, text;
+};
 void HtmlToText(const std::string& html, std::string& out,
-	std::vector<StyleRun>* styles, int depth) {
+	std::vector<StyleRun>* styles, int depth, int footnoteMode) {
 	TextBuilder builder(styles); int skip = 0, bold = 0, italic = 0;
 	int underline = 0, strike = 0, mono = 0; uint8_t heading = 0;
 	std::vector<ListState> lists;
+	std::map<std::string, std::string> footnoteDefs;
+	std::map<std::string, bool> footnoteRefs, endnoteSeen;
+	std::vector<Endnote> endnotes;
+	CollectFootnotes(html, footnoteDefs, footnoteRefs);
 	std::string skipName; size_t pos = 0; Tag tag;
 	while (pos < html.size()) {
 		size_t lt = html.find('<', pos);
@@ -626,6 +745,52 @@ void HtmlToText(const std::string& html, std::string& out,
 			continue;
 		}
 		bool opening = !tag.closing && !tag.selfClosing;
+		if (opening) {
+			std::string id;
+			if (GetAttr(tag.attrs, "id", id)
+				&& footnoteDefs.find(id) != footnoteDefs.end()) {
+				bool skipDefinition = footnoteMode == Options::FOOTNOTES_FILTER
+					|| footnoteMode == Options::FOOTNOTES_END
+					|| (footnoteMode == Options::FOOTNOTES_INLINE
+						&& footnoteRefs.find(id) != footnoteRefs.end());
+				if (skipDefinition) {
+					std::string ignored;
+					ExtractElement(html, pos, name, ignored);
+					continue;
+				}
+			}
+			if (name == "a") {
+				std::string href;
+				if (GetAttr(tag.attrs, "href", href) && href.size() > 1
+					&& href[0] == '#') {
+					std::string target = href.substr(1);
+					std::map<std::string, std::string>::const_iterator it
+						= footnoteDefs.find(target);
+					if (it != footnoteDefs.end()) {
+						std::string label = ReadTextUntilClose(html, pos, "a");
+						if (footnoteMode == Options::FOOTNOTES_FILTER)
+							continue;
+						std::string note;
+						HtmlToText(it->second, note, NULL, depth + 1,
+							Options::FOOTNOTES_FILTER);
+						if (footnoteMode == Options::FOOTNOTES_INLINE) {
+							builder.AppendLiteral(label.empty()
+								? "[" + note + "]"
+								: "[" + label + ": " + note + "]");
+						} else {
+							builder.AppendLiteral(label.empty() ? "[?]" : label);
+							if (endnoteSeen.find(target) == endnoteSeen.end()) {
+								endnoteSeen[target] = true;
+								Endnote endnote;
+								endnote.label = label; endnote.text = note;
+								endnotes.push_back(endnote);
+							}
+						}
+						continue;
+					}
+				}
+			}
+		}
 		if (opening && (name == "head" || name == "script"
 				|| name == "style" || name == "defs" || name == "metadata"
 				|| name == "title" || name == "desc")) {
@@ -709,6 +874,17 @@ void HtmlToText(const std::string& html, std::string& out,
 			builder.SetStyle(flags, heading);
 		}
 	}
+	if (footnoteMode == Options::FOOTNOTES_END && !endnotes.empty()) {
+		builder.RequestBreak(2);
+		builder.AppendLiteral("Notes");
+		builder.RequestBreak(2);
+		for (size_t i = 0; i < endnotes.size(); i++) {
+			if (!endnotes[i].label.empty())
+				builder.AppendLiteral(endnotes[i].label + ". ");
+			builder.AppendLiteral(endnotes[i].text);
+			builder.RequestBreak(1);
+		}
+	}
 	builder.RequestBreak(2); builder.FlushPending();
 	out = builder.Output();
 	size_t start = 0, end = out.size();
@@ -737,17 +913,6 @@ bool IsXHTML(const std::string& mediaType) {
 std::string DirectoryOf(const std::string& path) {
 	size_t slash = path.find_last_of('/');
 	return slash == std::string::npos ? std::string() : path.substr(0, slash);
-}
-bool HasToken(const std::string& value, const char* token) {
-	size_t i = 0;
-	while (i < value.size()) {
-		while (i < value.size() && IsSpace(value[i])) i++;
-		size_t start = i;
-		while (i < value.size() && !IsSpace(value[i])) i++;
-		if (i > start && EqualsIgnoreCase(value.substr(start, i - start), token))
-			return true;
-	}
-	return false;
 }
 std::string NormalizeLabel(const std::string& raw) {
 	std::string decoded = DecodeEntities(raw), out;
@@ -852,9 +1017,97 @@ bool StartsWithIgnoreCase(const std::string& text, const std::string& prefix) {
 		if (Lower(text[i]) != Lower(prefix[i])) return false;
 	return true;
 }
-bool ParseOPF(const std::string& opf, const std::string& opfPath,
-	const Zip& zip, std::string& text, std::vector<StyleRun>* styles) {
-	std::vector<ManifestItem> manifest; std::map<std::string, size_t> byId;
+void NormalizeWhitespace(std::string& text, std::vector<StyleRun>* styles) {
+	std::string out; out.reserve(text.size());
+	std::vector<size_t> mapped;
+	if (styles != NULL) mapped.resize(styles->size(), 0);
+	size_t run = 0;
+	for (size_t i = 0; i < text.size(); i++) {
+		if (styles != NULL)
+			while (run < styles->size() && (*styles)[run].offset <= i) {
+				mapped[run] = out.size(); run++;
+			}
+		char c = text[i];
+		if (c == '\r') continue;
+		if (c == '\n') {
+			size_t trailing = 0;
+			for (size_t k = out.size(); k > 0 && out[k - 1] == '\n'; k--)
+				trailing++;
+			if (trailing < 2) out += c;
+			continue;
+		}
+		if (c == ' ' || c == '\t') {
+			size_t j = i + 1;
+			while (j < text.size() && (text[j] == ' ' || text[j] == '\t')) j++;
+			if (j >= text.size() || text[j] == '\n' || text[j] == '\r') {
+				i = j - 1;
+				continue;
+			}
+			bool lineStart = out.empty() || out[out.size() - 1] == '\n';
+			if (lineStart) {
+				out.append(j - i, ' ');
+				i = j - 1;
+				continue;
+			}
+			out += ' ';
+			i = j - 1;
+			continue;
+		}
+		out += c;
+	}
+	if (styles != NULL) {
+		while (run < styles->size()) { mapped[run] = out.size(); run++; }
+		for (size_t i = 0; i < styles->size(); i++)
+			(*styles)[i].offset = mapped[i];
+	}
+	text.swap(out);
+}
+bool IsImageMediaType(const std::string& mediaType) {
+	return LowerString(mediaType).compare(0, 6, "image/") == 0;
+}
+bool IsFontObfuscationAlgorithm(const std::string& algorithm) {
+	return EqualsIgnoreCase(algorithm, "http://www.idpf.org/2008/embedding")
+		|| EqualsIgnoreCase(algorithm, "http://ns.adobe.com/pdf/enc#RC");
+}
+bool DetectDRM(const std::string& xml) {
+	size_t pos = 0; Tag tag;
+	bool hasEncrypted = false, bad = false;
+	bool inEncrypted = false, allowed = false;
+	while (NextTag(xml, pos, tag)) {
+		std::string name = LocalName(tag.name);
+		if (name == "encrypteddata") {
+			if (!tag.closing && !tag.selfClosing) {
+				if (inEncrypted) bad = true;
+				inEncrypted = true; allowed = false; hasEncrypted = true;
+			} else if (tag.closing && inEncrypted) {
+				if (!allowed) bad = true;
+				inEncrypted = false;
+			} else if (!tag.closing && tag.selfClosing) {
+				hasEncrypted = true; bad = true;
+			}
+		} else if (inEncrypted && name == "encryptionmethod"
+			&& !tag.closing) {
+			std::string algorithm;
+			GetAttr(tag.attrs, "algorithm", algorithm);
+			if (IsFontObfuscationAlgorithm(algorithm)) allowed = true;
+			else bad = true;
+		}
+	}
+	return hasEncrypted && bad;
+}
+struct Book {
+	Zip zip;
+	std::string opfPath, baseDir;
+	std::vector<ManifestItem> manifest;
+	std::map<std::string, size_t> byId;
+	std::vector<size_t> documents;
+	std::vector<TocEntry> toc;
+	std::map<std::string, std::string> chapterTitles;
+	std::string coverId, coverPath, coverMediaType;
+	BookInfo info;
+};
+bool ParsePackage(const std::string& opf, const std::string& opfPath,
+	Book& book) {
 	std::vector<std::string> spine; std::string spineToc;
 	bool hasItemRef = false;
 	size_t pos = 0; Tag tag;
@@ -868,7 +1121,8 @@ bool ParseOPF(const std::string& opf, const std::string& opfPath,
 			GetAttr(tag.attrs, "media-type", item.mediaType);
 			GetAttr(tag.attrs, "properties", item.properties);
 			if (!item.id.empty() && !item.href.empty()) {
-				byId[item.id] = manifest.size(); manifest.push_back(item);
+				book.byId[item.id] = book.manifest.size();
+				book.manifest.push_back(item);
 			}
 		} else if (name == "itemref") {
 			std::string idref, linear;
@@ -878,44 +1132,148 @@ bool ParseOPF(const std::string& opf, const std::string& opfPath,
 				if (!EqualsIgnoreCase(linear, "no")) spine.push_back(idref);
 			}
 		} else if (name == "spine") GetAttr(tag.attrs, "toc", spineToc);
-	}
-	std::vector<size_t> documents;
-	for (size_t i = 0; i < spine.size(); i++) {
-		std::map<std::string, size_t>::const_iterator it = byId.find(spine[i]);
-		if (it != byId.end() && IsXHTML(manifest[it->second].mediaType))
-			documents.push_back(it->second);
-	}
-	if (documents.empty() && !hasItemRef)
-		for (size_t i = 0; i < manifest.size(); i++)
-			if (IsXHTML(manifest[i].mediaType)
-				&& !HasToken(manifest[i].properties, "nav"))
-				documents.push_back(i);
-	std::string baseDir = DirectoryOf(opfPath);
-	std::vector<TocEntry> toc;
-	for (size_t i = 0; i < manifest.size() && toc.empty(); i++) {
-		if (!HasToken(manifest[i].properties, "nav")) continue;
-		std::string path = ResolvePath(baseDir, manifest[i].href), nav;
-		if (!zip.ReadText(path, nav)) continue;
-		ParseNav(nav, path, toc);
-	}
-	if (toc.empty()) {
-		size_t ncxIndex = manifest.size();
-		std::map<std::string, size_t>::const_iterator it = byId.find(spineToc);
-		if (!spineToc.empty() && it != byId.end()) ncxIndex = it->second;
-		else for (size_t i = 0; i < manifest.size(); i++)
-			if (EqualsIgnoreCase(manifest[i].mediaType,
-					"application/x-dtbncx+xml")) { ncxIndex = i; break; }
-		if (ncxIndex < manifest.size()) {
-			std::string path = ResolvePath(baseDir, manifest[ncxIndex].href), ncx;
-			if (zip.ReadText(path, ncx)) ParseNCX(ncx, path, toc);
+		else if (name == "meta") {
+			std::string metaName, content;
+			if (GetAttr(tag.attrs, "name", metaName)
+				&& EqualsIgnoreCase(metaName, "cover")
+				&& GetAttr(tag.attrs, "content", content))
+				book.coverId = content;
+		} else if (!tag.selfClosing && (name == "title"
+				|| name == "creator" || name == "description")) {
+			std::string inner, value;
+			if (ExtractElement(opf, pos, name, inner)) {
+				HtmlToText(inner, value, NULL, 0, Options::FOOTNOTES_FILTER);
+				if (name == "title" && book.info.title.empty())
+					book.info.title = value;
+				else if (name == "creator" && !value.empty()) {
+					if (!book.info.author.empty()) book.info.author += ", ";
+					book.info.author += value;
+				} else if (name == "description"
+					&& book.info.description.empty())
+					book.info.description = value;
+			}
 		}
 	}
-	std::map<std::string, std::string> chapterTitles;
-	for (size_t i = 0; i < toc.size(); i++)
-		if (chapterTitles.find(toc[i].path) == chapterTitles.end())
-			chapterTitles[toc[i].path] = toc[i].title;
+	for (size_t i = 0; i < spine.size(); i++) {
+		std::map<std::string, size_t>::const_iterator it
+			= book.byId.find(spine[i]);
+		if (it != book.byId.end()
+			&& IsXHTML(book.manifest[it->second].mediaType))
+			book.documents.push_back(it->second);
+	}
+	if (book.documents.empty() && !hasItemRef)
+		for (size_t i = 0; i < book.manifest.size(); i++)
+			if (IsXHTML(book.manifest[i].mediaType)
+				&& !HasToken(book.manifest[i].properties, "nav"))
+				book.documents.push_back(i);
+	book.baseDir = DirectoryOf(opfPath);
+	for (size_t i = 0; i < book.manifest.size() && book.toc.empty(); i++) {
+		if (!HasToken(book.manifest[i].properties, "nav")) continue;
+		std::string path = ResolvePath(book.baseDir, book.manifest[i].href);
+		std::string nav;
+		if (!book.zip.ReadText(path, nav)) continue;
+		ParseNav(nav, path, book.toc);
+	}
+	if (book.toc.empty()) {
+		size_t ncxIndex = book.manifest.size();
+		std::map<std::string, size_t>::const_iterator it
+			= book.byId.find(spineToc);
+		if (!spineToc.empty() && it != book.byId.end()) ncxIndex = it->second;
+		else for (size_t i = 0; i < book.manifest.size(); i++)
+			if (EqualsIgnoreCase(book.manifest[i].mediaType,
+					"application/x-dtbncx+xml")) { ncxIndex = i; break; }
+		if (ncxIndex < book.manifest.size()) {
+			std::string path = ResolvePath(book.baseDir,
+				book.manifest[ncxIndex].href), ncx;
+			if (book.zip.ReadText(path, ncx)) ParseNCX(ncx, path, book.toc);
+		}
+	}
+	for (size_t i = 0; i < book.toc.size(); i++) {
+		if (book.chapterTitles.find(book.toc[i].path)
+			== book.chapterTitles.end())
+			book.chapterTitles[book.toc[i].path] = book.toc[i].title;
+		TocItem item;
+		item.title = book.toc[i].title; item.path = book.toc[i].path;
+		item.depth = book.toc[i].depth;
+		book.info.toc.push_back(item);
+	}
+	size_t coverIndex = book.manifest.size();
+	for (size_t i = 0; i < book.manifest.size(); i++)
+		if (HasToken(book.manifest[i].properties, "cover-image")) {
+			coverIndex = i; break;
+		}
+	std::map<std::string, size_t>::const_iterator coverIt
+		= book.byId.find(book.coverId);
+	if (coverIndex == book.manifest.size() && !book.coverId.empty()
+		&& coverIt != book.byId.end())
+		coverIndex = coverIt->second;
+	if (coverIndex == book.manifest.size())
+		for (size_t i = 0; i < book.manifest.size(); i++)
+			if (IsImageMediaType(book.manifest[i].mediaType)
+				&& (EqualsIgnoreCase(book.manifest[i].id, "cover")
+					|| EqualsIgnoreCase(book.manifest[i].id, "cover-image"))) {
+				coverIndex = i; break;
+			}
+	if (coverIndex < book.manifest.size()) {
+		book.coverPath = ResolvePath(book.baseDir,
+			book.manifest[coverIndex].href);
+		book.coverMediaType = book.manifest[coverIndex].mediaType;
+	}
+	book.info.chapterCount = (int)book.documents.size();
+	return true;
+}
+bool LoadBook(const uint8_t* data, size_t size, Book& book) {
+	if (data == NULL || size == 0 || !book.zip.Open(data, size))
+		return false;
+	std::string opfPath, container;
+	if (book.zip.ReadText("META-INF/container.xml", container)) {
+		size_t pos = 0; Tag tag;
+		while (NextTag(container, pos, tag)) {
+			if (!tag.closing && LocalName(tag.name) == "rootfile"
+				&& GetAttr(tag.attrs, "full-path", opfPath)
+				&& !opfPath.empty())
+				break;
+		}
+	}
+	if (!opfPath.empty()) opfPath = ResolvePath("", opfPath);
+	if (opfPath.empty()) {
+		for (size_t i = 0; i < book.zip.fEntries.size(); i++) {
+			std::string lower = LowerString(book.zip.fEntries[i].name);
+			if (lower.size() > 4
+				&& lower.substr(lower.size() - 4) == ".opf") {
+				opfPath = book.zip.fEntries[i].name; break;
+			}
+		}
+	}
+	if (opfPath.empty()) return false;
+	book.opfPath = opfPath;
+	std::string encryption;
+	if (book.zip.ReadText("META-INF/encryption.xml", encryption)
+		&& DetectDRM(encryption))
+		book.info.drmProtected = true;
+	std::string opf;
+	if (!book.zip.ReadText(opfPath, opf)) return false;
+	return ParsePackage(opf, opfPath, book);
+}
+bool ExtractTextFromBook(const Book& book, std::string& text,
+	std::vector<StyleRun>* styles, const Options* options) {
+	text.clear();
+	if (styles != NULL) styles->clear();
+	if (book.info.drmProtected) return false;
+	Options defaults;
+	if (options == NULL) options = &defaults;
+	size_t first = 0, last = book.documents.size();
+	if (options->chapter > 0) {
+		if ((size_t)options->chapter > book.documents.size()) return false;
+		first = (size_t)options->chapter - 1; last = first + 1;
+	}
+	std::string separator = "\n\n";
+	if (options->chapterSeparator == Options::SEPARATOR_PAGE_BREAK)
+		separator = "\n\f\n";
+	else if (options->chapterSeparator == Options::SEPARATOR_RULE)
+		separator = "\n\n---\n\n";
 	std::string result; std::vector<StyleRun> resultStyles;
-	if (toc.size() > 1) {
+	if (options->chapter == 0 && book.toc.size() > 1) {
 		result = "Contents\n\n";
 		if (styles != NULL) {
 			StyleRun headingRun; headingRun.offset = 0; headingRun.flags = 0;
@@ -923,49 +1281,52 @@ bool ParseOPF(const std::string& opf, const std::string& opfPath,
 			StyleRun bodyRun; bodyRun.offset = result.size(); bodyRun.flags = 0;
 			bodyRun.heading = 0; resultStyles.push_back(bodyRun);
 		}
-		bool first = true;
-		for (size_t i = 0; i < toc.size(); i++) {
-			if (toc[i].title.empty()) continue;
-			size_t indent = toc[i].depth > 1
-				? (size_t)(toc[i].depth - 1) * 2 : 0;
-			if (result.size() + 1 + indent + toc[i].title.size()
+		bool firstEntry = true;
+		for (size_t i = 0; i < book.toc.size(); i++) {
+			if (book.toc[i].title.empty()) continue;
+			size_t indent = book.toc[i].depth > 1
+				? (size_t)(book.toc[i].depth - 1) * 2 : 0;
+			if (result.size() + 1 + indent + book.toc[i].title.size()
 				> kMaxTextSize)
 				return false;
-			if (!first) result += '\n';
+			if (!firstEntry) result += '\n';
 			result.append(indent, ' ');
-			result += toc[i].title; first = false;
+			result += book.toc[i].title; firstEntry = false;
 		}
 	}
 	size_t read = 0;
-	for (size_t i = 0; i < documents.size(); i++) {
-		std::string document, chapter; std::vector<StyleRun> chapterStyles;
-		std::string path = ResolvePath(baseDir, manifest[documents[i]].href);
-		if (!zip.ReadText(path, document)) continue;
+	for (size_t i = first; i < last; i++) {
+		std::string document, chapter;
+		std::vector<StyleRun> chapterStyles;
+		std::string path = ResolvePath(book.baseDir,
+			book.manifest[book.documents[i]].href);
+		if (!book.zip.ReadText(path, document)) continue;
 		read++;
 		HtmlToText(document, chapter, styles != NULL ? &chapterStyles : NULL,
-			0);
+			0, options->footnoteMode);
 		if (chapter.empty()) continue;
 		std::map<std::string, std::string>::const_iterator titleIt
-			= chapterTitles.find(path);
-		if (titleIt != chapterTitles.end()
+			= book.chapterTitles.find(path);
+		if (titleIt != book.chapterTitles.end()
 			&& !StartsWithIgnoreCase(chapter, titleIt->second)) {
 			std::string combined = titleIt->second + "\n\n" + chapter;
 			if (styles != NULL) {
 				std::vector<StyleRun> combinedStyles;
-				StyleRun headingRun; headingRun.offset = 0; headingRun.flags = 0;
-				headingRun.heading = 1; PushStyle(combinedStyles, headingRun);
+				StyleRun headingRun; headingRun.offset = 0;
+				headingRun.flags = 0; headingRun.heading = 1;
+				PushStyle(combinedStyles, headingRun);
 				AppendRuns(combinedStyles, chapterStyles,
 					titleIt->second.size() + 2);
 				chapterStyles.swap(combinedStyles);
 			}
 			chapter.swap(combined);
 		}
-		size_t separator = result.empty() ? 0 : 2;
-		if (result.size() + separator + chapter.size() > kMaxTextSize)
+		size_t separatorSize = result.empty() ? 0 : separator.size();
+		if (result.size() + separatorSize + chapter.size() > kMaxTextSize)
 			return false;
 		if (styles != NULL) {
-			size_t chapterStart = result.size() + separator;
-			if (separator > 0 && !resultStyles.empty()
+			size_t chapterStart = result.size() + separatorSize;
+			if (separatorSize > 0 && !resultStyles.empty()
 				&& (resultStyles.back().flags != 0
 					|| resultStyles.back().heading != 0)) {
 				StyleRun bodyRun; bodyRun.offset = result.size();
@@ -974,13 +1335,149 @@ bool ParseOPF(const std::string& opf, const std::string& opfPath,
 			}
 			AppendRuns(resultStyles, chapterStyles, chapterStart);
 		}
-		if (separator > 0) result += "\n\n";
+		if (separatorSize > 0) result += separator;
 		result += chapter;
 	}
 	if (read == 0) return false;
 	if (!result.empty()) result += '\n';
+	if (options->normalizeWhitespace)
+		NormalizeWhitespace(result, styles != NULL ? &resultStyles : NULL);
 	text = result;
 	if (styles != NULL) styles->swap(resultStyles);
+	return true;
+}
+std::string EscapeHtml(const std::string& value) {
+	std::string out;
+	for (size_t i = 0; i < value.size(); i++) {
+		switch (value[i]) {
+			case '&': out += "&amp;"; break;
+			case '<': out += "&lt;"; break;
+			case '>': out += "&gt;"; break;
+			case '"': out += "&quot;"; break;
+			case '\'': out += "&#39;"; break;
+			default: out += value[i]; break;
+		}
+	}
+	return out;
+}
+void StripElement(std::string& html, const std::string& name) {
+	size_t pos = 0; Tag tag; std::string out; size_t copy = 0;
+	while (NextTag(html, pos, tag)) {
+		if (LocalName(tag.name) != name || tag.closing) continue;
+		out.append(html, copy, tag.start - copy);
+		if (tag.selfClosing) { copy = pos; continue; }
+		size_t scan = pos; int depth = 1; Tag innerTag;
+		while (NextTag(html, scan, innerTag)) {
+			if (LocalName(innerTag.name) != name) continue;
+			if (innerTag.closing) {
+				if (--depth == 0) break;
+			} else if (!innerTag.selfClosing) depth++;
+		}
+		copy = scan; pos = scan;
+	}
+	out.append(html, copy, std::string::npos);
+	html.swap(out);
+}
+bool ExtractBody(const std::string& document, std::string& body) {
+	size_t pos = 0; Tag tag;
+	while (NextTag(document, pos, tag)) {
+		if (tag.closing || LocalName(tag.name) != "body") continue;
+		if (tag.selfClosing) { body.clear(); return true; }
+		ExtractElement(document, pos, "body", body);
+		return true;
+	}
+	return false;
+}
+bool ExtractHTMLFromBook(const Book& book, std::string& html,
+	const Options* options) {
+	html.clear();
+	if (book.info.drmProtected) return false;
+	Options defaults;
+	if (options == NULL) options = &defaults;
+	size_t first = 0, last = book.documents.size();
+	if (options->chapter > 0) {
+		if ((size_t)options->chapter > book.documents.size()) return false;
+		first = (size_t)options->chapter - 1; last = first + 1;
+	}
+	std::string result = "<!DOCTYPE html>\n<html>\n<head>\n"
+		"<meta charset=\"utf-8\">\n<title>";
+	result += EscapeHtml(book.info.title.empty() ? "EPUB" : book.info.title);
+	result += "</title>\n<style>\n"
+		"body { font-family: serif; line-height: 1.5; max-width: 42em;"
+		" margin: 0 auto; padding: 1em; }\n"
+		"h1, h2, h3, h4, h5, h6 { line-height: 1.2; }\n"
+		"blockquote { margin-left: 1.5em; }\n"
+		"pre { white-space: pre-wrap; }\n"
+		"img { max-width: 100%; }\n"
+		"table { border-collapse: collapse; }\n"
+		"td, th { border: 1px solid #999; padding: 0.25em 0.5em; }\n"
+		".chapter-rule { margin: 2em 0; }\n"
+		".page-break { break-before: page; page-break-before: always; }\n"
+		"</style>\n</head>\n<body>\n";
+	bool firstChapter = true; size_t read = 0;
+	for (size_t i = first; i < last; i++) {
+		std::string document, body;
+		std::string path = ResolvePath(book.baseDir,
+			book.manifest[book.documents[i]].href);
+		if (!book.zip.ReadText(path, document)) continue;
+		read++;
+		if (!ExtractBody(document, body)) body = document;
+		StripElement(body, "script");
+		StripElement(body, "style");
+		std::string title;
+		std::map<std::string, std::string>::const_iterator titleIt
+			= book.chapterTitles.find(path);
+		if (titleIt != book.chapterTitles.end()) title = titleIt->second;
+		std::string prefix;
+		if (!title.empty()) {
+			std::string plain;
+			HtmlToText(body, plain, NULL, 0, Options::FOOTNOTES_FILTER);
+			if (!StartsWithIgnoreCase(plain, title))
+				prefix = "<h1 class=\"chapter-title\">" + EscapeHtml(title)
+					+ "</h1>\n";
+		}
+		if (!firstChapter) {
+			if (options->chapterSeparator == Options::SEPARATOR_RULE)
+				result += "<hr class=\"chapter-rule\">\n";
+		}
+		bool pageBreak = !firstChapter
+			&& options->chapterSeparator == Options::SEPARATOR_PAGE_BREAK;
+		std::string section = pageBreak
+			? "<section class=\"chapter page-break\">\n"
+			: "<section class=\"chapter\">\n";
+		section += prefix; section += body;
+		if (!body.empty() && body[body.size() - 1] != '\n') section += '\n';
+		section += "</section>\n";
+		if (result.size() + section.size() + 32 > kMaxTextSize) return false;
+		result += section;
+		firstChapter = false;
+	}
+	if (read == 0) return false;
+	result += "</body>\n</html>\n";
+	html.swap(result);
+	return true;
+}
+std::string GuessImageType(const std::string& image) {
+	if (image.size() >= 8 && (uint8_t)image[0] == 0x89
+		&& image.compare(1, 3, "PNG") == 0)
+		return "image/png";
+	if (image.size() >= 3 && (uint8_t)image[0] == 0xff
+		&& (uint8_t)image[1] == 0xd8)
+		return "image/jpeg";
+	if (image.size() >= 6 && (image.compare(0, 3, "GIF") == 0))
+		return "image/gif";
+	if (image.size() >= 12 && image.compare(0, 4, "RIFF") == 0
+		&& image.compare(8, 4, "WEBP") == 0)
+		return "image/webp";
+	return "application/octet-stream";
+}
+bool ExtractCoverFromBook(const Book& book, std::string& image,
+	std::string& mediaType) {
+	image.clear(); mediaType.clear();
+	if (book.info.drmProtected || book.coverPath.empty()) return false;
+	if (!book.zip.Read(book.coverPath, image) || image.empty()) return false;
+	mediaType = book.coverMediaType;
+	if (mediaType.empty()) mediaType = GuessImageType(image);
 	return true;
 }
 }	// namespace
@@ -1002,33 +1499,33 @@ bool IsEPUB(const uint8_t* data, size_t size) {
 	}
 	return false;
 }
+bool Inspect(const uint8_t* data, size_t size, BookInfo& info) {
+	info = BookInfo();
+	Book book;
+	if (!LoadBook(data, size, book)) return false;
+	info = book.info;
+	return true;
+}
 bool ExtractText(const uint8_t* data, size_t size, std::string& text,
-	std::vector<StyleRun>* styles) {
+	std::vector<StyleRun>* styles, const Options* options) {
 	text.clear();
 	if (styles != NULL) styles->clear();
-	if (data == NULL || size == 0) return false;
-	Zip zip;
-	if (!zip.Open(data, size)) return false;
-	std::string opfPath, container, opf;
-	if (zip.ReadText("META-INF/container.xml", container)) {
-		size_t pos = 0; Tag tag;
-		while (NextTag(container, pos, tag)) {
-			if (!tag.closing && LocalName(tag.name) == "rootfile"
-				&& GetAttr(tag.attrs, "full-path", opfPath)
-				&& !opfPath.empty())
-				break;
-		}
-	}
-	if (!opfPath.empty()) opfPath = ResolvePath("", opfPath);
-	if (opfPath.empty()) {
-		for (size_t i = 0; i < zip.fEntries.size(); i++) {
-			std::string lower = LowerString(zip.fEntries[i].name);
-			if (lower.size() > 4 && lower.substr(lower.size() - 4) == ".opf") {
-				opfPath = zip.fEntries[i].name; break;
-			}
-		}
-	}
-	if (opfPath.empty() || !zip.ReadText(opfPath, opf)) return false;
-	return ParseOPF(opf, opfPath, zip, text, styles);
+	Book book;
+	if (!LoadBook(data, size, book)) return false;
+	return ExtractTextFromBook(book, text, styles, options);
+}
+bool ExtractHTML(const uint8_t* data, size_t size, std::string& html,
+	const Options* options) {
+	html.clear();
+	Book book;
+	if (!LoadBook(data, size, book)) return false;
+	return ExtractHTMLFromBook(book, html, options);
+}
+bool ExtractCover(const uint8_t* data, size_t size, std::string& image,
+	std::string& mediaType) {
+	image.clear(); mediaType.clear();
+	Book book;
+	if (!LoadBook(data, size, book)) return false;
+	return ExtractCoverFromBook(book, image, mediaType);
 }
 }	// namespace EPUBCore
