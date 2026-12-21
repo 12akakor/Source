@@ -83,11 +83,18 @@ static std::string BuildEPUB(const char* mimetype = "application/epub+zip") {
 		"<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"2.0\">\n"
 		"<metadata><dc:title xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
 		"Test</dc:title></metadata>\n<manifest>\n"
+		"<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>\n"
 		"<item id=\"c2\" href=\"text/ch%202.xhtml\" media-type=\"application/xhtml+xml\"/>\n"
 		"<item id=\"c1\" href=\"text/ch1.xhtml\" media-type=\"application/xhtml+xml\"/>\n"
 		"<item id=\"css\" href=\"style.css\" media-type=\"text/css\"/>\n"
 		"</manifest>\n"
 		"<spine><itemref idref=\"c1\"/><itemref idref=\"c2\"/></spine></package>\n");
+	zip.Add("OEBPS/nav.xhtml",
+		"<html xmlns=\"http://www.w3.org/1999/xhtml\"><body>"
+		"<nav epub:type=\"toc\"><ol>"
+		"<li><a href=\"text/ch1.xhtml\">Chapter One</a></li>"
+		"<li><a href=\"text/ch%202.xhtml\">Second Chapter</a></li>"
+		"</ol></nav></body></html>\n");
 	zip.Add("OEBPS/text/ch1.xhtml",
 		"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n"
 		"<html xmlns=\"http://www.w3.org/1999/xhtml\">"
@@ -105,9 +112,10 @@ static std::string BuildEPUB(const char* mimetype = "application/epub+zip") {
 }
 static const std::string& ExpectedText() {
 	static const std::string text =
-		"Chapter One\n\nHello & welcome \xe2\x80\x94 caf\xc3\xa9.\n\n"
+		"Contents\n\nChapter One\nSecond Chapter\n\nChapter One\n\n"
+		"Hello & welcome \xe2\x80\x94 caf\xc3\xa9.\n\n"
 		"Second paragraph with spaces.\n\nItem A\n\nItem B\n\n"
-		"line 1\n  line 2\n\nChapter two <text>.\n\n"
+		"line 1\n  line 2\n\nSecond Chapter\n\nChapter two <text>.\n\n"
 		"Line one\nLine two\n\nend.\n";
 	return text;
 }
@@ -139,6 +147,33 @@ static status_t AddTranslatorFile(BTranslatorRoster* roster, const char* path,
 static uint32 ReadBE32(const uint8* p) {
 	return ((uint32)p[0] << 24) | ((uint32)p[1] << 16)
 		| ((uint32)p[2] << 8) | (uint32)p[3];
+}
+static float ReadBEFloat(const uint8* p) {
+	uint32 bits = ReadBE32(p);
+	float value;
+	memcpy(&value, &bits, sizeof(value));
+	return value;
+}
+struct FlatRunView {
+	int32 offset;
+	uint16 face;
+	float size;
+	char family[64];
+};
+static FlatRunView RunAt(const uint8* runs, int32 count, size_t offset) {
+	FlatRunView result;
+	memset(&result, 0, sizeof(result));
+	for (int32 i = 0; i < count; i++) {
+		const uint8* p = runs + i * 148;
+		int32 runOffset = (int32)ReadBE32(p);
+		if ((size_t)runOffset > offset) break;
+		result.offset = runOffset;
+		result.size = ReadBEFloat(p + 132);
+		result.face = (uint16)(((uint16)p[140] << 8) | p[141]);
+		memcpy(result.family, p + 4, 64);
+		result.family[63] = '\0';
+	}
+	return result;
 }
 CppUnit::Test* EPUBTranslatorTest::Suite() {
 	CppUnit::TestSuite* suite = new CppUnit::TestSuite();
@@ -191,8 +226,10 @@ void EPUBTranslatorTest::TranslateTest() {
 		B_STYLED_TEXT_FORMAT) == B_OK);
 	const uint8* buffer = (const uint8*)styledOutput.Buffer();
 	size_t size = styledOutput.BufferLength();
-	CPPUNIT_ASSERT(size == sizeof(TranslatorStyledTextStreamHeader)
-		+ sizeof(TranslatorStyledTextTextHeader) + expected.size());
+	size_t stylesOffset = sizeof(TranslatorStyledTextStreamHeader)
+		+ sizeof(TranslatorStyledTextTextHeader) + expected.size();
+	CPPUNIT_ASSERT(size > stylesOffset
+		+ sizeof(TranslatorStyledTextStyleHeader));
 	CPPUNIT_ASSERT(ReadBE32(buffer) == B_STYLED_TEXT_FORMAT);
 	CPPUNIT_ASSERT(ReadBE32(buffer + 4) == sizeof(TranslatorStyledTextStreamHeader));
 	CPPUNIT_ASSERT(ReadBE32(buffer + 8) == 0);
@@ -202,6 +239,37 @@ void EPUBTranslatorTest::TranslateTest() {
 	CPPUNIT_ASSERT(ReadBE32(buffer + 24) == expected.size());
 	CPPUNIT_ASSERT(ReadBE32(buffer + 28) == B_UNICODE_UTF8);
 	CPPUNIT_ASSERT(std::string((const char*)buffer + 32, expected.size()) == expected);
+	CPPUNIT_ASSERT(ReadBE32(buffer + stylesOffset) == 'STYL');
+	CPPUNIT_ASSERT(ReadBE32(buffer + stylesOffset + 4)
+		== sizeof(TranslatorStyledTextStyleHeader));
+	uint32 styleDataSize = ReadBE32(buffer + stylesOffset + 8);
+	CPPUNIT_ASSERT(ReadBE32(buffer + stylesOffset + 12) == 0);
+	CPPUNIT_ASSERT(ReadBE32(buffer + stylesOffset + 16) == expected.size());
+	CPPUNIT_ASSERT(size == stylesOffset
+		+ sizeof(TranslatorStyledTextStyleHeader) + styleDataSize);
+	const uint8* runs = buffer + stylesOffset
+		+ sizeof(TranslatorStyledTextStyleHeader);
+	CPPUNIT_ASSERT(styleDataSize >= 12);
+	CPPUNIT_ASSERT(ReadBE32(runs) == 'Ali!');
+	CPPUNIT_ASSERT(ReadBE32(runs + 4) == 0);
+	int32 runCount = (int32)ReadBE32(runs + 8);
+	CPPUNIT_ASSERT(runCount > 0);
+	CPPUNIT_ASSERT(styleDataSize == 12 + (size_t)runCount * 148);
+	const uint8* runData = runs + 12;
+	FlatRunView contents = RunAt(runData, runCount, 0);
+	CPPUNIT_ASSERT((contents.face & B_BOLD_FACE) != 0);
+	CPPUNIT_ASSERT(contents.size > be_plain_font->Size());
+	FlatRunView italic = RunAt(runData, runCount, expected.find("paragraph"));
+	CPPUNIT_ASSERT((italic.face & B_ITALIC_FACE) != 0);
+	CPPUNIT_ASSERT((italic.face & B_BOLD_FACE) == 0);
+	FlatRunView secondTitle = RunAt(runData, runCount,
+		expected.find("Second Chapter\n\nChapter two"));
+	CPPUNIT_ASSERT((secondTitle.face & B_BOLD_FACE) != 0);
+	CPPUNIT_ASSERT(secondTitle.size > be_plain_font->Size());
+	FlatRunView mono = RunAt(runData, runCount, expected.find("line 1"));
+	font_family fixedFamily;
+	be_fixed_font->GetFamilyAndStyle(&fixedFamily, NULL);
+	CPPUNIT_ASSERT(strcmp(mono.family, fixedFamily) == 0);
 	NextSubTest();
 	Fill(input, "not an epub");
 	BMallocIO rejected;
