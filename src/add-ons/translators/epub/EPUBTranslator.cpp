@@ -7,10 +7,14 @@
  */
 #include "EPUBTranslator.h"
 #include "EPUBCore.h"
+#include "ConfigView.h"
+#include <Bitmap.h>
 #include <ByteOrder.h>
 #include <Catalog.h>
+#include <DataIO.h>
 #include <Errors.h>
 #include <Font.h>
+#include <TranslationUtils.h>
 #include <TypeConstants.h>
 #include <limits.h>
 #include <stdint.h>
@@ -22,6 +26,15 @@
 #define B_TRANSLATION_CONTEXT "EPUBTranslator"
 namespace {
 const size_t kMaxInputSize = 128 * 1024 * 1024;
+const char* const kExtChapter = "epub:chapter";
+const char* const kExtGetToc = "epub:get_toc";
+const char* const kExtTitle = "epub:title";
+const char* const kExtAuthor = "epub:author";
+const char* const kExtDescription = "epub:description";
+const char* const kExtToc = "epub:toc";
+const char* const kExtTocCount = "epub:toc_count";
+const char* const kExtChapterCount = "epub:chapter_count";
+const char* const kExtDrmProtected = "epub:drm_protected";
 const translation_format sInputFormats[] = {
 	{ EPUB_FILE_FORMAT, B_TRANSLATOR_TEXT, 0.8f, 0.8f,
 		"application/epub+zip", "EPUB e-book" }
@@ -30,11 +43,18 @@ const translation_format sOutputFormats[] = {
 	{ B_STYLED_TEXT_FORMAT, B_TRANSLATOR_TEXT, 0.8f, 0.8f,
 		"text/x-vnd.Be-stxt", "Be styled text file" },
 	{ B_TRANSLATOR_TEXT, B_TRANSLATOR_TEXT, 0.8f, 0.8f,
-		"text/plain", "Plain text file" }
+		"text/plain", "Plain text file" },
+	{ EPUB_HTML_FORMAT, B_TRANSLATOR_TEXT, 0.8f, 0.8f,
+		"text/html", "HTML document" },
+	{ B_TRANSLATOR_BITMAP, B_TRANSLATOR_BITMAP, 0.8f, 0.8f,
+		"image/x-be-bitmap", "Be bitmap (cover image)" }
 };
 const TranSetting sDefaultSettings[] = {
 	{ B_TRANSLATOR_EXT_HEADER_ONLY, TRAN_SETTING_BOOL, false },
-	{ B_TRANSLATOR_EXT_DATA_ONLY, TRAN_SETTING_BOOL, false }
+	{ B_TRANSLATOR_EXT_DATA_ONLY, TRAN_SETTING_BOOL, false },
+	{ EPUB_SETTING_CHAPTER_SEPARATOR, TRAN_SETTING_INT32, 0 },
+	{ EPUB_SETTING_FOOTNOTES, TRAN_SETTING_INT32, 0 },
+	{ EPUB_SETTING_NORMALIZE_WHITESPACE, TRAN_SETTING_BOOL, false }
 };
 const uint32 kNumInputFormats = sizeof(sInputFormats) / sizeof(translation_format);
 const uint32 kNumOutputFormats = sizeof(sOutputFormats) / sizeof(translation_format);
@@ -141,6 +161,88 @@ status_t WriteStyles(BPositionIO* target, const std::vector<EPUBCore::StyleRun>&
 	free(buffer);
 	return status;
 }
+EPUBCore::Options BuildOptions(TranslatorSettings* settings,
+	BMessage* ioExtension) {
+	EPUBCore::Options options;
+	if (settings != NULL) {
+		int32 value = settings->SetGetInt32(EPUB_SETTING_CHAPTER_SEPARATOR);
+		if (value >= 0 && value <= 2) options.chapterSeparator = value;
+		value = settings->SetGetInt32(EPUB_SETTING_FOOTNOTES);
+		if (value >= 0 && value <= 2) options.footnoteMode = value;
+		options.normalizeWhitespace = settings->SetGetBool(
+			EPUB_SETTING_NORMALIZE_WHITESPACE);
+	}
+	if (ioExtension != NULL) {
+		int32 chapter = 0;
+		if (ioExtension->FindInt32(kExtChapter, &chapter) == B_OK
+			&& chapter > 0)
+			options.chapter = chapter;
+	}
+	return options;
+}
+void WriteExtension(BMessage* message, const EPUBCore::BookInfo& info) {
+	if (message == NULL) return;
+	message->RemoveName(kExtTitle);
+	if (!info.title.empty()) message->AddString(kExtTitle, info.title.c_str());
+	message->RemoveName(kExtAuthor);
+	if (!info.author.empty())
+		message->AddString(kExtAuthor, info.author.c_str());
+	message->RemoveName(kExtDescription);
+	if (!info.description.empty())
+		message->AddString(kExtDescription, info.description.c_str());
+	message->RemoveName(kExtChapterCount);
+	message->AddInt32(kExtChapterCount, info.chapterCount);
+	message->RemoveName(kExtDrmProtected);
+	message->AddBool(kExtDrmProtected, info.drmProtected);
+	message->RemoveName(kExtToc);
+	message->RemoveName(kExtTocCount);
+	bool getToc = false;
+	message->FindBool(kExtGetToc, &getToc);
+	if (!getToc) return;
+	int32 count = 0;
+	for (size_t i = 0; i < info.toc.size(); i++) {
+		if (info.toc[i].title.empty()) continue;
+		message->AddString(kExtToc, info.toc[i].title.c_str());
+		count++;
+	}
+	message->AddInt32(kExtTocCount, count);
+}
+status_t WriteCoverBitmap(BPositionIO* target, const std::string& image,
+	TranslatorSettings* settings) {
+	BMemoryIO stream(image.data(), image.size());
+	BBitmap* bitmap = BTranslationUtils::GetBitmap(&stream);
+	if (bitmap == NULL) return B_BAD_DATA;
+	if (!bitmap->IsValid()) { delete bitmap; return B_BAD_DATA; }
+	BRect bounds = bitmap->Bounds();
+	int32 width = bounds.IntegerWidth() + 1;
+	int32 height = bounds.IntegerHeight() + 1;
+	int32 rowBytes = bitmap->BytesPerRow();
+	const void* bits = bitmap->Bits();
+	size_t bitsLength = bitmap->BitsLength();
+	uint64_t dataSize = (uint64_t)rowBytes * (uint64_t)height;
+	if (width <= 0 || height <= 0 || rowBytes <= 0 || bits == NULL
+		|| dataSize > bitsLength || dataSize > 0xffffffffULL) {
+		delete bitmap;
+		return B_BAD_DATA;
+	}
+	TranslatorBitmap header;
+	header.magic = B_TRANSLATOR_BITMAP;
+	header.bounds.Set(0, 0, (float)(width - 1), (float)(height - 1));
+	header.rowBytes = (uint32)rowBytes;
+	header.colors = bitmap->ColorSpace();
+	header.dataSize = (uint32)dataSize;
+	bool headerOnly = false, dataOnly = false;
+	if (settings != NULL) {
+		headerOnly = settings->SetGetBool(B_TRANSLATOR_EXT_HEADER_ONLY);
+		dataOnly = settings->SetGetBool(B_TRANSLATOR_EXT_DATA_ONLY);
+	}
+	status_t status = B_OK;
+	if (headerOnly || !dataOnly) status = WriteHeader(target, header);
+	if (status == B_OK && (dataOnly || !headerOnly))
+		status = WriteAll(target, bits, (size_t)dataSize);
+	delete bitmap;
+	return status;
+}
 }	// namespace
 EPUBTranslator::EPUBTranslator()
 	:
@@ -152,40 +254,78 @@ EPUBTranslator::EPUBTranslator()
 {
 }
 EPUBTranslator::~EPUBTranslator() {}
+BView* EPUBTranslator::NewConfigView(TranslatorSettings* settings) {
+	return new ConfigView(settings);
+}
 status_t EPUBTranslator::DerivedIdentify(BPositionIO* source,
-	const translation_format* /*inFormat*/, BMessage* /*ioExtension*/,
+	const translation_format* /*inFormat*/, BMessage* ioExtension,
 	translator_info* info, uint32 outType)
 {
 	if (source == NULL || info == NULL) return B_BAD_VALUE;
+	if (ioExtension != NULL && fSettings->LoadSettings(ioExtension) != B_OK)
+		return B_BAD_VALUE;
 	if (outType != 0 && outType != B_TRANSLATOR_TEXT
-		&& outType != B_STYLED_TEXT_FORMAT) return B_NO_TRANSLATOR;
+		&& outType != B_STYLED_TEXT_FORMAT && outType != EPUB_HTML_FORMAT
+		&& outType != B_TRANSLATOR_BITMAP)
+		return B_NO_TRANSLATOR;
 	std::string data;
 	if (ReadSource(source, data) != B_OK
 		|| !EPUBCore::IsEPUB((const uint8_t*)data.data(), data.size()))
 		return B_NO_TRANSLATOR;
+	EPUBCore::BookInfo bookInfo;
+	if (!EPUBCore::Inspect((const uint8_t*)data.data(), data.size(), bookInfo))
+		return B_NO_TRANSLATOR;
 	info->type = EPUB_FILE_FORMAT; info->group = B_TRANSLATOR_TEXT;
 	info->quality = sInputFormats[0].quality;
-	info->capability = sInputFormats[0].capability;
+	info->capability = bookInfo.drmProtected ? 0.1f
+		: sInputFormats[0].capability;
 	strlcpy(info->name, sInputFormats[0].name, sizeof(info->name));
 	strlcpy(info->MIME, sInputFormats[0].MIME, sizeof(info->MIME));
+	WriteExtension(ioExtension, bookInfo);
 	return B_OK;
 }
 status_t EPUBTranslator::DerivedTranslate(BPositionIO* source,
-	const translator_info* /*info*/, BMessage* /*ioExtension*/,
+	const translator_info* /*info*/, BMessage* ioExtension,
 	uint32 outType, BPositionIO* target, int32 /*baseType*/)
 {
 	if (source == NULL || target == NULL) return B_BAD_VALUE;
+	if (ioExtension != NULL && fSettings->LoadSettings(ioExtension) != B_OK)
+		return B_BAD_VALUE;
 	if (outType == 0) outType = B_TRANSLATOR_TEXT;
-	if (outType != B_TRANSLATOR_TEXT && outType != B_STYLED_TEXT_FORMAT)
+	if (outType != B_TRANSLATOR_TEXT && outType != B_STYLED_TEXT_FORMAT
+		&& outType != EPUB_HTML_FORMAT && outType != B_TRANSLATOR_BITMAP)
 		return B_NO_TRANSLATOR;
-	std::string data, text;
-	std::vector<EPUBCore::StyleRun> styles;
+	std::string data;
 	status_t status = ReadSource(source, data);
 	if (status != B_OK) return status;
 	if (!EPUBCore::IsEPUB((const uint8_t*)data.data(), data.size()))
 		return B_NO_TRANSLATOR;
+	EPUBCore::BookInfo bookInfo;
+	if (!EPUBCore::Inspect((const uint8_t*)data.data(), data.size(), bookInfo))
+		return B_BAD_DATA;
+	WriteExtension(ioExtension, bookInfo);
+	if (bookInfo.drmProtected) return B_NOT_ALLOWED;
+	EPUBCore::Options options = BuildOptions(fSettings, ioExtension);
+	if (options.chapter > 0 && options.chapter > bookInfo.chapterCount)
+		return B_BAD_INDEX;
+	if (outType == B_TRANSLATOR_BITMAP) {
+		std::string image, mediaType;
+		if (!EPUBCore::ExtractCover((const uint8_t*)data.data(), data.size(),
+				image, mediaType))
+			return B_BAD_DATA;
+		return WriteCoverBitmap(target, image, fSettings);
+	}
+	if (outType == EPUB_HTML_FORMAT) {
+		std::string html;
+		if (!EPUBCore::ExtractHTML((const uint8_t*)data.data(), data.size(),
+				html, &options))
+			return B_BAD_DATA;
+		return WriteAll(target, html.data(), html.size());
+	}
+	std::string text;
+	std::vector<EPUBCore::StyleRun> styles;
 	if (!EPUBCore::ExtractText((const uint8_t*)data.data(), data.size(), text,
-			&styles))
+			&styles, &options))
 		return B_BAD_DATA;
 	if (outType == B_TRANSLATOR_TEXT)
 		return WriteAll(target, text.data(), text.size());

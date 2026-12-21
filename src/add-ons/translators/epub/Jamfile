@@ -6,10 +6,10 @@ local architectureObject ;
 for architectureObject in [ MultiArchSubDirSetup ] {
 	on $(architectureObject) {
 		UseBuildFeatureHeaders zlib ;
-		Includes [ FGristFiles EPUBCore.cpp EPUBTranslator.cpp ]
+		Includes [ FGristFiles EPUBCore.cpp EPUBTranslator.cpp ConfigView.cpp ]
 			: [ BuildFeatureAttribute zlib : headers ] ;
 		Translator [ MultiArchDefaultGristFiles EPUBTranslator ] :
-			EPUBCore.cpp EPUBTranslator.cpp
+			EPUBCore.cpp EPUBTranslator.cpp ConfigView.cpp
 			: be translation
 			[ MultiArchDefaultGristFiles libtranslatorsutils.a ]
 			[ BuildFeatureAttribute zlib : library ]
@@ -18,4 +18,4 @@ for architectureObject in [ MultiArchSubDirSetup ] {
 		;
 	}
 }
-DoCatalogs EPUBTranslator : x-vnd.Haiku-EPUBTranslator : EPUBTranslator.cpp ;
+DoCatalogs EPUBTranslator : x-vnd.Haiku-EPUBTranslator : EPUBTranslator.cpp ConfigView.cpp ;

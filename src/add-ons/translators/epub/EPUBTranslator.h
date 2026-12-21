@@ -9,8 +9,12 @@
 #ifndef EPUB_TRANSLATOR_H
 #define EPUB_TRANSLATOR_H
 #include "BaseTranslator.h"
-#define EPUB_TRANSLATOR_VERSION B_TRANSLATION_MAKE_VERSION(0, 1, 0)
+#define EPUB_TRANSLATOR_VERSION B_TRANSLATION_MAKE_VERSION(0, 2, 0)
 #define EPUB_FILE_FORMAT 'EPUB'
+#define EPUB_HTML_FORMAT 'HTML'
+#define EPUB_SETTING_CHAPTER_SEPARATOR "epub:chapter_separator"
+#define EPUB_SETTING_FOOTNOTES "epub:footnotes"
+#define EPUB_SETTING_NORMALIZE_WHITESPACE "epub:normalize_whitespace"
 class EPUBTranslator : public BaseTranslator {
 public:
 								EPUBTranslator();
@@ -21,5 +25,6 @@ public:
 	virtual status_t			DerivedTranslate(BPositionIO* source,
 									const translator_info* info, BMessage* ioExtension,
 									uint32 outType, BPositionIO* target, int32 baseType);
+	virtual BView*				NewConfigView(TranslatorSettings* settings);
 };
 #endif	// EPUB_TRANSLATOR_H
