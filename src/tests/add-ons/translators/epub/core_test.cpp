@@ -112,7 +112,14 @@ MakeBook(const string& body, const char* encryption = NULL,
 		archive.Add("META-INF/encryption.xml", string("<e:EncryptedData>"
 			"<e:CipherReference URI='") + encryption + "'/></e:EncryptedData>");
 	}
-	archive.Add("OPS/book.opf", "<opf:package><opf:manifest>"
+	archive.Add("OPS/book.opf", "<opf:package><opf:metadata>"
+		"<dc:title id='t'>\n The  Caf&eacute;\n</dc:title><dc:title>No</dc:title>"
+		"<dc:creator>A. One</dc:creator><dc:creator>B. Two</dc:creator>"
+		"<dc:subject>Coffee</dc:subject><dc:language>en</dc:language>"
+		"<dc:publisher/><dc:identifier>urn:uuid:1</dc:identifier>"
+		"<dc:identifier opf:scheme='ISBN'>9780000000002</dc:identifier>"
+		"<dc:date>" + string(2000, '1') + "</dc:date>"
+		"</opf:metadata><opf:manifest>"
 		"<opf:item id='a' href='text/one%20a.xhtml' "
 			"media-type='application/xhtml+xml'/>"
 		"<opf:item media-type='application/xhtml+xml' href='./x/../b.xhtml' "
@@ -125,10 +132,14 @@ MakeBook(const string& body, const char* encryption = NULL,
 }
 
 
+static EPUBCore::Metadata sMetadata;
+
+
 static EPUBCore::Status
 Read(const string& book, string& text, std::vector<EPUBCore::Run>& runs)
 {
-	return EPUBCore::Read((const uint8_t*)book.data(), book.size(), text, runs);
+	return EPUBCore::Read((const uint8_t*)book.data(), book.size(), text, runs,
+		sMetadata);
 }
 
 
@@ -204,6 +215,24 @@ TestRuns()
 
 
 static void
+TestMetadata()
+{
+	string text;
+	std::vector<EPUBCore::Run> runs;
+	// also for a book that cannot be read
+	Check(Read(MakeBook("<p>x</p>", "OPS/b.xhtml"), text, runs)
+		== EPUBCore::kEncrypted, "metadata of an encrypted book");
+	Check(sMetadata["title"] == "The Caf\xc3\xa9", "title");
+	Check(sMetadata["creator"] == "A. One, B. Two", "creators");
+	Check(sMetadata["subject"] == "Coffee", "subject");
+	Check(sMetadata["language"] == "en", "language");
+	Check(sMetadata["publisher"].empty(), "empty publisher");
+	Check(sMetadata["identifier"] == "9780000000002", "ISBN");
+	Check(sMetadata["date"].empty(), "a value that is too long");
+}
+
+
+static void
 TestInvalid()
 {
 	string text;
@@ -260,6 +289,7 @@ main(int argc, char** argv)
 
 	TestText();
 	TestRuns();
+	TestMetadata();
 	TestInvalid();
 	if (sFailures == 0)
 		printf("epub_core_test: all checks passed\n");

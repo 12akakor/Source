@@ -18,6 +18,8 @@
 #include <Catalog.h>
 #include <Font.h>
 #include <InterfaceDefs.h>
+#include <Node.h>
+#include <String.h>
 #include <TextView.h>
 
 #include "ConfigView.h"
@@ -157,6 +159,44 @@ WriteStyledText(BPositionIO* target, const std::string& text,
 }
 
 
+// Stores the metadata as attributes of the book, for Tracker and queries.
+// Attributes that are there already may have been edited, so they stay.
+static void
+WriteAttributes(BPositionIO* source, const EPUBCore::Metadata& metadata)
+{
+	static const struct {
+		const char*	element;
+		const char*	attribute;
+	} kAttributes[] = {
+		{ "title", "META:title" },
+		{ "creator", "META:author" },
+		{ "subject", "META:keyw" },
+		{ "publisher", "EPUB:publisher" },
+		{ "language", "EPUB:language" },
+		{ "date", "EPUB:date" },
+		{ "identifier", "EPUB:identifier" }
+	};
+
+	BNode* node = dynamic_cast<BNode*>(source);
+	if (node == NULL)
+		return;
+
+	for (size_t i = 0; i < sizeof(kAttributes) / sizeof(kAttributes[0]); i++) {
+		EPUBCore::Metadata::const_iterator found
+			= metadata.find(kAttributes[i].element);
+		attr_info info;
+		if (found == metadata.end() || found->second.empty()
+			|| node->GetAttrInfo(kAttributes[i].attribute, &info)
+				!= B_ENTRY_NOT_FOUND)
+			continue;
+		// This fails on a read-only volume or one without attributes, which
+		// does not matter for the translation.
+		BString value(found->second.c_str());
+		node->WriteAttrString(kAttributes[i].attribute, &value);
+	}
+}
+
+
 // #pragma mark -
 
 
@@ -233,7 +273,13 @@ EPUBTranslator::DerivedTranslate(BPositionIO* source,
 	try {
 		std::string text;
 		std::vector<EPUBCore::Run> runs;
-		switch (EPUBCore::Read(data, size, text, runs)) {
+		EPUBCore::Metadata metadata;
+		EPUBCore::Status result
+			= EPUBCore::Read(data, size, text, runs, metadata);
+		// a book inside another file is not described by that file
+		if (start == 0)
+			WriteAttributes(source, metadata);
+		switch (result) {
 			case EPUBCore::kOk:
 				status = outType == B_STYLED_TEXT_FORMAT
 					? WriteStyledText(target, text, runs)

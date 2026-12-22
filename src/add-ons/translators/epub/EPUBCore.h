@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -39,12 +40,17 @@ enum Status {
 	kTooLarge
 };
 
+// The Dublin Core elements of the package by name, such as "title". More than
+// one creator or subject is joined with commas.
+typedef std::map<std::string, std::string> Metadata;
+
 // How much of the file IsEPUB() needs.
 const size_t kHeaderSize = 128;
 
 bool IsEPUB(const uint8_t* data, size_t size);
+// The metadata can be there even if this fails, as for an encrypted book.
 Status Read(const uint8_t* data, size_t size, std::string& text,
-	std::vector<Run>& runs);
+	std::vector<Run>& runs, Metadata& metadata);
 
 }	// namespace EPUBCore
 

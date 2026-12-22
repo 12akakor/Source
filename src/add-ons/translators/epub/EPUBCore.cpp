@@ -9,7 +9,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <map>
 #include <set>
 
 #include <zlib.h>
@@ -27,6 +26,8 @@ const size_t kMaxRuns = 65536;
 // All content documents together, so that a spine that names one document many
 // times ends.
 const size_t kMaxTotalSize = 128 * 1024 * 1024;
+
+const size_t kMaxMetadataSize = 1024;
 
 const char* const kMimeType = "application/epub+zip";
 
@@ -728,6 +729,48 @@ ResolvePath(const std::string& folder, const std::string& link)
 	return result;
 }
 
+
+// Adds the element whose start tag ends at the position.
+void
+AddMetadata(const std::string& source, size_t position, const Tag& tag,
+	Metadata& metadata)
+{
+	bool isList = tag.name == "creator" || tag.name == "subject";
+	bool isIdentifier = tag.name == "identifier";
+	if (!isList && !isIdentifier && tag.name != "title"
+		&& tag.name != "publisher" && tag.name != "language"
+		&& tag.name != "date")
+		return;
+
+	std::string raw = DecodeEntities(
+		source.substr(position, source.find('<', position) - position));
+	std::string value;
+	for (size_t i = 0; i < raw.size() && value.size() <= kMaxMetadataSize;
+			i++) {
+		if (!IsSpace(raw[i]))
+			value += raw[i];
+		else if (!value.empty() && value[value.size() - 1] != ' ')
+			value += ' ';
+	}
+	if (!value.empty() && value[value.size() - 1] == ' ')
+		value.erase(value.size() - 1);
+
+	std::string& target = metadata[tag.name];
+	if (value.empty() || target.size() + value.size() > kMaxMetadataSize)
+		return;
+	if (target.empty())
+		target = value;
+	else if (isList)
+		target += ", " + value;
+	else if (isIdentifier) {
+		// of several identifiers, the ISBN is the useful one
+		std::string scheme = Attribute(tag, "scheme") + value.substr(0, 9);
+		if (scheme.find("ISBN") != std::string::npos
+			|| scheme.find("isbn") != std::string::npos)
+			target = value;
+	}
+}
+
 }	// namespace
 
 
@@ -750,10 +793,11 @@ IsEPUB(const uint8_t* data, size_t size)
 
 Status
 Read(const uint8_t* data, size_t size, std::string& text,
-	std::vector<Run>& runs)
+	std::vector<Run>& runs, Metadata& metadata)
 {
 	text.erase();
 	runs.erase(runs.begin(), runs.end());
+	metadata.clear();
 
 	Zip zip;
 	if (!IsEPUB(data, size) || !zip.SetTo(data, size))
@@ -802,6 +846,8 @@ Read(const uint8_t* data, size_t size, std::string& text,
 			}
 		} else if (tag.name == "itemref")
 			spine.push_back(Attribute(tag, "idref"));
+		else if (tag.opens && !tag.closes)
+			AddMetadata(file, position, tag, metadata);
 	}
 
 	Writer writer(text, runs);
