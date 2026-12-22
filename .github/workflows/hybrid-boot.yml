@@ -143,6 +143,17 @@ jobs:
                   "/tools/cross-tools-${SECONDARY}/bin/${SECONDARY_TRIPLE}-"
               fi
               ../configure "$@" --distro-compatibility default
+              if [ "${ARCH}" = x86_64 ]; then
+                # The package is not in the firmware-mirror release yet, so
+                # build it here, as the pdfium workflow does.
+                apt-get update -qq; apt-get install -y -qq ninja-build python3
+                git config --global --add safe.directory "*"
+                jam -q -j"$(nproc)" "<build>package" PNGTranslator \
+                  JPEGTranslator app_server
+                ../3rdparty/pdfium/build-pdfium.sh . \
+                  /tools/cross-tools-x86_64/bin/x86_64-unknown-haiku- /tmp/pdfium
+                cp /tmp/pdfium/*.hpkg download/
+              fi
               jam -q -j"$(nproc)" "${JAM_TARGET}"
               if [ "${ARCH}" = x86_64 ]; then
                 # the native 64-bit EFI loader, for firmware that only runs 64-bit images
@@ -153,6 +164,14 @@ jobs:
       - name: Restore ownership
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" . || true
+
+      - name: Upload the PDFium package
+        if: matrix.arch == 'x86_64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdfium_devel
+          path: generated.x86_64/download/pdfium_devel-*.hpkg
+          retention-days: 30
 
       - name: Collect output
         run: |
@@ -396,6 +415,63 @@ jobs:
             echo "::error::Kernel failed after the banner"; exit 1
           fi
 
+      # Test images only: boot the USB image to the desktop, where the
+      # UserBootscript runs /boot/home/tests/pdf/test-pdf.sh and
+      # writes its output to the syslog (and so to the serial port).
+      - name: PDF translator test in the running system
+        timeout-minutes: 20
+        run: |
+          set -uo pipefail
+          sudo apt-get install -y -qq ovmf socat
+          USB="$(ls usb/*.img | head -1)"
+          ACCEL=tcg
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm && ACCEL=kvm
+          fi
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd vars-pdf.fd
+          : > serial-pdf.log
+          qemu-system-x86_64 -machine q35 -cpu max -smp 2 -m 3072 \
+            -accel ${ACCEL} \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file=vars-pdf.fd \
+            -drive file="${USB}",format=raw,if=ide,snapshot=on \
+            -display none -serial file:serial-pdf.log \
+            -monitor unix:mon-pdf.sock,server,nowait -no-reboot &
+          QEMU=$!
+          trap "kill ${QEMU} 2>/dev/null || true" EXIT
+
+          done_re='ALL TESTS PASSED|SOME TESTS FAILED|Kernel Debugging Land|^PANIC:'
+          elapsed=0
+          while ! grep -qaE "${done_re}" serial-pdf.log; do
+            if ! kill -0 "${QEMU}" 2>/dev/null; then
+              echo "::error::QEMU exited after ${elapsed}s"; break
+            fi
+            if [ ${elapsed} -ge 900 ]; then
+              echo "::error::no test result after ${elapsed}s"; break
+            fi
+            # Enter picks "Try it out" in the first boot prompt
+            if grep -qa "app_server" serial-pdf.log; then
+              echo "sendkey ret" | socat - UNIX-CONNECT:mon-pdf.sock >/dev/null || true
+            fi
+            sleep 20
+            elapsed=$(( elapsed + 20 ))
+          done
+          # the settings and ShowImage with a PDF file
+          mkdir -p screens
+          sleep 45
+          echo "screendump screens/showimage-pdf.ppm" \
+            | socat - UNIX-CONNECT:mon-pdf.sock >/dev/null || true
+          sleep 5
+          sudo apt-get install -y -qq netpbm >/dev/null
+          pnmtopng screens/showimage-pdf.ppm > screens/showimage-pdf.png || true
+          kill "${QEMU}" 2>/dev/null; wait "${QEMU}" 2>/dev/null
+
+          grep -aE '^(OK|FAIL) |^  |TESTS PASSED|TESTS FAILED|runtime_loader' \
+            serial-pdf.log | tee pdf-result.txt
+          { echo "### PDF translator test"; echo '```'
+            cat pdf-result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          grep -qa 'ALL TESTS PASSED' serial-pdf.log
+
       - name: Upload guest screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -454,4 +530,5 @@ jobs:
             serial.log
             serial-combined.log
             ovmf-files.txt
+            serial-pdf.log
           retention-days: 14
