@@ -169,6 +169,19 @@ for ref in rgba rgb; do
 	done
 done
 
+# --- the type codes in capitals, as typed in a terminal ------------------
+for format in QOI JXL; do
+	out="$work/code.$format"
+	rm -f "$out"
+	if translate ref-rgba.png "$out" $format >"$work/translate.log" 2>&1 \
+			&& decodes_to "$out" "$(expected rgba.qoi)"; then
+		pass "translate to type code $format"
+	else
+		bad "translate to type code $format"
+		cat "$work/translate.log"
+	fi
+done
+
 # --- lossy files, compared on the runner: one with an ICC profile must come
 # out as sRGB (not linear, which is far too dark)
 for name in icc-lossy lossy premul straight; do
