@@ -1,5 +1,6 @@
 /*
  * Copyright 2007-2008, Axel Dörfler, axeld@pinc-software.de.
+ * Modifications Copyright 2026 Akakor.
  * Distributed under the terms of the MIT License.
  */
 
@@ -140,6 +141,8 @@ RAWTranslator::DerivedIdentify(BPositionIO *stream,
 		status = raw.Identify();
 	} catch (status_t error) {
 		status = error;
+	} catch (...) {
+		status = B_NO_MEMORY;
 	}
 
 	if (status < B_OK)
@@ -212,12 +215,14 @@ RAWTranslator::DerivedTranslate(BPositionIO* stream,
 #endif
 
 	bool headerOnly = false;
+	bool dataOnly = false;
 
 	progress_data progressData;
 	BMessenger monitor;
 
 	if (settings != NULL) {
 		settings->FindBool(B_TRANSLATOR_EXT_HEADER_ONLY, &headerOnly);
+		settings->FindBool(B_TRANSLATOR_EXT_DATA_ONLY, &dataOnly);
 
 		bool half;
 		if (settings->FindBool("raw:half_size", &half) == B_OK && half)
@@ -238,6 +243,11 @@ RAWTranslator::DerivedTranslate(BPositionIO* stream,
 	status_t status;
 
 	try {
+#ifdef USES_LIBRAW
+		if (!headerOnly)
+			raw.LoadAll();
+				// it can do without that, too
+#endif
 		status = raw.Identify();
 
 		if (status == B_OK && settings) {
@@ -254,13 +264,15 @@ RAWTranslator::DerivedTranslate(BPositionIO* stream,
 			status = raw.ReadImageAt(imageIndex, buffer, bufferSize);
 	} catch (status_t error) {
 		status = error;
+	} catch (...) {
+		status = B_NO_MEMORY;
 	}
-
-	if (status < B_OK)
-		return B_NO_TRANSLATOR;
 
 	FreeAllocation _(buffer);
 		// frees the buffer on destruction
+
+	if (status < B_OK)
+		return B_NO_TRANSLATOR;
 
 	image_meta_info meta;
 	raw.GetMetaInfo(meta);
@@ -311,33 +323,27 @@ RAWTranslator::DerivedTranslate(BPositionIO* stream,
 		}
 	}
 
-#ifdef USES_LIBRAW
-	uint32 dataSize = data.output_width * 3 * data.output_height;
-#else
 	uint32 dataSize = data.output_width * 4 * data.output_height;
-#endif
 
 	TranslatorBitmap header;
 	header.magic = B_TRANSLATOR_BITMAP;
 	header.bounds.Set(0, 0, data.output_width - 1, data.output_height - 1);
-#ifdef USES_LIBRAW
-	header.rowBytes = data.output_width * 3;
-	header.colors = B_RGB24_BIG;
-#else
 	header.rowBytes = data.output_width * 4;
 	header.colors = B_RGB32;
-#endif
 	header.dataSize = dataSize;
 
 	// write out Be's Bitmap header
 	swap_data(B_UINT32_TYPE, &header, sizeof(TranslatorBitmap),
 		B_SWAP_HOST_TO_BENDIAN);
-	ssize_t bytesWritten = target->Write(&header, sizeof(TranslatorBitmap));
-	if (bytesWritten < B_OK)
-		return bytesWritten;
+	ssize_t bytesWritten;
+	if (!dataOnly) {
+		bytesWritten = target->Write(&header, sizeof(TranslatorBitmap));
+		if (bytesWritten < B_OK)
+			return bytesWritten;
 
-	if ((size_t)bytesWritten != sizeof(TranslatorBitmap))
-		return B_IO_ERROR;
+		if ((size_t)bytesWritten != sizeof(TranslatorBitmap))
+			return B_IO_ERROR;
+	}
 
 	if (headerOnly)
 		return B_OK;
@@ -356,6 +362,7 @@ RAWTranslator::DerivedTranslate(BPositionIO* stream,
 BView *
 RAWTranslator::NewConfigView(TranslatorSettings *settings)
 {
+	settings->Release();
 	return new ConfigView();
 }
 
