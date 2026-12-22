@@ -17,6 +17,7 @@
 #include <ByteOrder.h>
 #include <Catalog.h>
 #include <Font.h>
+#include <fs_attr.h>
 #include <InterfaceDefs.h>
 #include <Node.h>
 #include <String.h>
