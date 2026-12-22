@@ -52,6 +52,11 @@ if $(HAIKU_BUILD_TYPE) = regular {
 		: realtek_rtw88_wifi_firmwares.hpkg : nameFromMetaInfo ;
 	AddPackageFilesToHaikuImage system packages
 		: intel_sof_baytrail_firmware.hpkg : nameFromMetaInfo ;
+	if [ FIsBuildFeatureEnabled libraw25 ] {
+		# haiku_datatranslators needs it, but no repository of the build has it
+		AddPackageFilesToHaikuImage system packages
+			: <download>libraw25-0.22.3-1-x86_64.hpkg ;
+	}
 }
 
 # test: InterTouch on, so the ThinkPad X270 touchpad runs over SMBus

@@ -41,6 +41,11 @@ static const uint64 kMaxPixels = 160 * 1024 * 1024;
 #define T fRaw->imgdata.thumbnail
 #define P2 fRaw->imgdata.other
 #define OUT fRaw->imgdata.params
+#if LIBRAW_COMPILE_CHECK_VERSION_NOTLESS(0, 21)
+#	define IN fRaw->imgdata.rawparams
+#else
+#	define IN fRaw->imgdata.params
+#endif
 
 
 //	#pragma mark -
@@ -332,7 +337,7 @@ LibRAW::ReadImageAt(uint32 index, uint8*& outputBuffer, size_t& bufferSize)
 	CALLED();
 	if (index >= P1.raw_count)
 		return B_BAD_VALUE;
-	OUT.shot_select = index;
+	IN.shot_select = index;
 	OUT.output_bps = 8;
 	OUT.output_tiff = 1;
 	// The colors that the camera chose, or automatic ones if it does not tell.
