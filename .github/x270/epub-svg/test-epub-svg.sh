@@ -22,6 +22,22 @@ check "EPUB to plain text" cmp /tmp/es-book.txt /tmp/es-want.txt
 translate /tmp/es-book.epub /tmp/es-book.stxt STXT 2>&1 | sed 's/^/  /'
 check "EPUB to styled text" magic /tmp/es-book.stxt STXT
 check "styled text has styles" grep -qa STYL /tmp/es-book.stxt
+attr() { catattr -d "$1" "$2" 2>/dev/null; }
+for pair in "META:title=The Café" "META:author=A. One, B. Two" \
+		"META:keyw=Coffee" "EPUB:language=en" \
+		"EPUB:identifier=9780000000002" "EPUB:publisher="; do
+	want="$(printf '%b' "${pair#*=}")"
+	name="${pair%%=*}"
+	got="$(attr "$name" /tmp/es-book.epub)"
+	check "attribute $name ($got)" [ "$got" = "$want" ]
+done
+./epub_core_test /tmp/es-own.epub
+addattr META:title "My title" /tmp/es-own.epub
+translate /tmp/es-own.epub /tmp/es-own.txt TEXT > /dev/null 2>&1
+check "an edited title is kept" [ "$(attr META:title /tmp/es-own.epub)" = "My title" ]
+check "a missing author is added" \
+	[ "$(attr META:author /tmp/es-own.epub)" = "A. One, B. Two" ]
+check "the book itself does not change" cmp /tmp/es-own.epub /tmp/es-book.epub
 cp /tmp/es-book.epub /tmp/es-noext
 mimeset -F /tmp/es-noext
 type="$(catattr -d BEOS:TYPE /tmp/es-noext 2>/dev/null)"
