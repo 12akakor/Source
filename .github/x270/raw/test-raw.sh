@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 fail=0
 pass() { echo "OK $*"; }
 bad() { echo "FAIL $*"; fail=1; }
-samples="canon.cr3 nikon.nef sony.arw iphone.dng leica-mono.dng"
+samples="canon.cr3 nikon.nef sony.arw iphone.dng leica-mono.dng canon-r6.cr3 sony-a7m4.arw"
 
 ./stream_buffer_test && pass "stream_buffer_test" || bad "stream_buffer_test"
 
@@ -54,5 +54,5 @@ else
 fi
 
 # what a double click does
-mimeset -F canon.cr3
-open canon.cr3
+mimeset -F canon-r6.cr3
+open canon-r6.cr3

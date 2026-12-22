@@ -117,6 +117,38 @@ jobs:
       - name: Fetch the RAW samples for the test
         run: bash .github/x270/raw/get-samples.sh
 
+      # Test images only: the packages are not in the firmware-mirror release
+      # yet, so build them here and check them against BuildFeatures.
+      - name: Build the LibRaw packages
+        if: matrix.arch == 'x86_64'
+        run: |
+          set -euo pipefail
+          docker run --rm -v "${PWD}:/src" -w /src -e HOME=/tmp -e TERM=dumb \
+            -e HAIKU_REVISION "${{ steps.img.outputs.image }}" \
+            bash -euo pipefail -c '
+              git config --global --add safe.directory "*"
+              CROSS=/tools/cross-tools-x86_64/bin/x86_64-unknown-haiku-
+              mkdir -p generated.x86_64/download && cd generated.x86_64
+              ../configure --cross-tools-prefix "$CROSS" --distro-compatibility default
+              jam -q -j"$(nproc)" "<build>package"
+              ../build/scripts/build_libraw_package . "$CROSS" /tmp/libraw
+              cp /tmp/libraw/packages/*.hpkg download/
+              mkdir -p ../libraw25 && cp /tmp/libraw/packages/*.hpkg ../libraw25/
+              cd download
+              for f in libraw25*.hpkg; do
+                grep -q "$(sha256sum "$f" | cut -d" " -f1)" ../../build/jam/BuildFeatures \
+                  || { echo "$f is not the package of BuildFeatures"; exit 1; }
+              done
+            '
+
+      - name: Upload the LibRaw packages
+        if: matrix.arch == 'x86_64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: libraw25-packages
+          path: libraw25/*.hpkg
+          retention-days: 90
+
       - name: Configure and build
         env:
           IMAGE: ${{ steps.img.outputs.image }}
