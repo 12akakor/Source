@@ -23,11 +23,13 @@ for f in $samples; do
 	translate $f /tmp/$f.png PNG 2>&1 | sed 's/^/  /'
 	[ -s /tmp/$f.png ] && pass "translate $f to PNG" \
 		|| bad "translate $f to PNG"
+	rm -f /tmp/$f.png
 	head -c 3000000 $f > /tmp/cut-$f
 	rm -f /tmp/cut.png
 	translate /tmp/cut-$f /tmp/cut.png PNG > /dev/null 2>&1
 	[ ! -s /tmp/cut.png ] && pass "the first 3 MB of $f are refused" \
 		|| bad "the first 3 MB of $f are refused"
+	rm -f /tmp/cut-$f /tmp/cut.png
 done
 
 # types by content (no extension)
