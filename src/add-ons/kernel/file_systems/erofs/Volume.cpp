@@ -7,6 +7,8 @@
 
 #include "Volume.h"
 
+#include <new>
+
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +21,8 @@
 
 #include "CRCTable.h"
 #include "DeviceOpener.h"
+#include "ExtentCache.h"
+#include "Inode.h"
 
 
 #define ERROR(x...) dprintf("erofs: " x)
@@ -30,13 +34,17 @@ Volume::Volume(fs_volume* volume)
 	fDevice(-1),
 	fDeviceSize(0),
 	fBlockCache(NULL),
-	fCacheBlockSize(0)
+	fCacheBlockSize(0),
+	fExtents(NULL),
+	fPackedInode(NULL)
 {
 }
 
 
 Volume::~Volume()
 {
+	delete fPackedInode;
+	delete fExtents;
 	if (fBlockCache != NULL)
 		block_cache_delete(fBlockCache, false);
 	if (fDevice >= 0)
@@ -73,7 +81,23 @@ Volume::Mount(const char* deviceName)
 	fBlockCache = cache;
 	fDevice = opener.Device();
 	opener.Keep();
-	return B_OK;
+
+	if (fSuperBlock.compression == 0)
+		return B_OK;
+
+	fExtents = new(std::nothrow) ExtentCache(fDevice);
+	if (fExtents == NULL)
+		return B_NO_MEMORY;
+	status = fExtents->Init(fSuperBlock.compression);
+	if (status != B_OK || fSuperBlock.packed_nid == 0
+		|| (fSuperBlock.feature_incompat & EROFS_INCOMPAT_FRAGMENTS) == 0)
+		return status;
+
+	fPackedInode = new(std::nothrow) Inode(this,
+		erofs_vnode_id(fSuperBlock.packed_nid), true);
+	if (fPackedInode == NULL)
+		return B_NO_MEMORY;
+	return fPackedInode->Init();
 }
 
 
@@ -162,6 +186,7 @@ Volume::Identify(int fd, erofs_super_block* superBlock)
 	sb.feature_incompat = B_LENDIAN_TO_HOST_INT32(sb.feature_incompat);
 	sb.compression = B_LENDIAN_TO_HOST_INT16(sb.compression);
 	sb.extra_devices = B_LENDIAN_TO_HOST_INT16(sb.extra_devices);
+	sb.packed_nid = B_LENDIAN_TO_HOST_INT64(sb.packed_nid);
 
 	if (sb.block_bits < EROFS_MIN_BLOCK_BITS
 		|| sb.block_bits > EROFS_MAX_BLOCK_BITS) {
@@ -192,12 +217,21 @@ Volume::Identify(int fd, erofs_super_block* superBlock)
 		}
 	}
 
-	// Compressed images from before the feature flags existed only have the
-	// compression field set.
+	// Without the bitmap, LZ4 is the only algorithm. The oldest images do not
+	// have any feature set for that.
+	if ((sb.feature_incompat & EROFS_INCOMPAT_ALGORITHMS) == 0
+		&& (sb.compression != 0
+			|| (sb.feature_incompat & EROFS_INCOMPAT_ZERO_PADDING) != 0))
+		sb.compression = 1 << EROFS_ALGORITHM_LZ4;
+
 	uint32 unsupported = sb.feature_incompat
-		& ~(EROFS_INCOMPAT_CHUNKED_FILE | EROFS_INCOMPAT_XATTR_PREFIXES);
-	if (unsupported != 0 || sb.compression != 0 || sb.extra_devices != 0
-		|| sb.directory_block_bits != 0) {
+		& ~(EROFS_INCOMPAT_ZERO_PADDING | EROFS_INCOMPAT_ALGORITHMS
+			| EROFS_INCOMPAT_CHUNKED_FILE | EROFS_INCOMPAT_HEAD_2
+			| EROFS_INCOMPAT_INLINE_EXTENTS | EROFS_INCOMPAT_FRAGMENTS
+			| EROFS_INCOMPAT_XATTR_PREFIXES);
+	if (unsupported != 0
+		|| (sb.compression & ~ExtentCache::SupportedAlgorithms()) != 0
+		|| sb.extra_devices != 0 || sb.directory_block_bits != 0) {
 		ERROR("not supported: features %#" B_PRIx32 ", compression %#x, "
 			"%u extra devices, directory block bits %u\n", unsupported,
 			sb.compression, sb.extra_devices, sb.directory_block_bits);
