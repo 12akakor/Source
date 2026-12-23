@@ -6,11 +6,13 @@
 #ifndef XZ_CONFIG_H
 #define XZ_CONFIG_H
 
-// Environment for XZ Embedded in the squashfs kernel add-on.
+// Environment for XZ Embedded in the kernel's file system add-ons.
 
 // squashfs decodes each block into one buffer with a preallocated
 // dictionary; mksquashfs -Xbcj can add any of the branch filters, and
 // MicroLZMA decodes the raw LZMA of lzma-compressed images
+// erofs decodes MicroLZMA in one go, with the output as the dictionary
+#define XZ_DEC_SINGLE
 #define XZ_DEC_PREALLOC
 #define XZ_DEC_MICROLZMA
 #define XZ_DEC_X86
