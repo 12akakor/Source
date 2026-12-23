@@ -4,6 +4,8 @@ UsePrivateHeaders [ FDirName kernel disk_device_manager ] ;
 UsePrivateHeaders [ FDirName kernel util ] ;
 UsePrivateHeaders shared storage file_systems ;
 UsePrivateKernelHeaders ;
+UseHeaders [ FDirName $(HAIKU_TOP) src add-ons kernel file_systems shared ]
+	: true ;
 UseBuildFeatureHeaders zlib ;
 
 Includes [ FGristFiles Volume.cpp ]
@@ -18,7 +20,8 @@ if [ FIsBuildFeatureEnabled zstd ] {
 	zstdKernelLib = kernel_libzstd.a ;
 }
 
-SEARCH_SOURCE += [ FDirName $(SUBDIR) xz ] ;
+SEARCH_SOURCE
+	+= [ FDirName $(HAIKU_TOP) src add-ons kernel file_systems shared xz ] ;
 
 KernelAddon squashfs :
 	kernel_interface.cpp
