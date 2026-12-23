@@ -179,6 +179,8 @@ jobs:
               echo "::error::no esp.image found"; find "${GEN}" -name '*.efi'; exit 1
             fi
             cp "${ESP}" out/esp.image
+            mv "$(find "${GEN}" -maxdepth 1 -name '*anyboot*.iso' | head -1)" \
+              out/system32.iso
             [ -n "${LOADER}" ] && cp "${LOADER}" out/haiku_loader.efi
           fi
           ls -la out
@@ -396,6 +398,65 @@ jobs:
             echo "::error::Kernel failed after the banner"; exit 1
           fi
 
+      # Test images only: boot both systems to the desktop, where the
+      # UserBootscript runs /boot/home/tests/epub/test-epub.sh and writes its
+      # output to the syslog (and so to the serial port).
+      - name: EPUB translator test in the running systems
+        timeout-minutes: 45
+        run: |
+          set -uo pipefail
+          sudo apt-get install -y -qq ovmf socat netpbm >/dev/null
+          ACCEL=tcg
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm && ACCEL=kvm
+          fi
+          mkdir -p screens
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd vars-epub.fd
+
+          run_guest() {
+            local name="$1"; shift
+            local log="serial-epub-${name}.log" sock="mon-epub-${name}.sock"
+            : > "${log}"
+            qemu-system-x86_64 -accel ${ACCEL} -cpu max -smp 2 -m 2048 "$@" \
+              -display none -serial "file:${log}" \
+              -monitor "unix:${sock},server,nowait" -no-reboot &
+            local pid=$! elapsed=0
+            while ! grep -qaE 'ALL TESTS PASSED|SOME TESTS FAILED|Kernel Debugging Land|^PANIC:' "${log}"; do
+              if ! kill -0 ${pid} 2>/dev/null; then
+                echo "::error::${name}: QEMU exited after ${elapsed}s"; break
+              fi
+              if [ ${elapsed} -ge 900 ]; then
+                echo "::error::${name}: no test result after ${elapsed}s"; break
+              fi
+              # Enter picks "Try it out" in the first boot prompt, but must
+              # not end up in the book
+              if ! grep -qaE '^(OK|FAIL) epub_core_test' "${log}"; then
+                echo "sendkey ret" | socat - "UNIX-CONNECT:${sock}" >/dev/null || true
+              fi
+              sleep 15
+              elapsed=$(( elapsed + 15 ))
+            done
+            sleep 30
+            echo "screendump screens/epub-${name}.ppm" \
+              | socat - "UNIX-CONNECT:${sock}" >/dev/null || true
+            sleep 5
+            pnmtopng "screens/epub-${name}.ppm" > "screens/epub-${name}.png" || true
+            kill ${pid} 2>/dev/null; wait ${pid} 2>/dev/null
+            { echo "### EPUB translator test, ${name}"; echo '```'
+              grep -aE '^(OK|FAIL) |^  |TESTS PASSED|TESTS FAILED|runtime_loader' "${log}"
+              echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+            grep -qa 'ALL TESTS PASSED' "${log}"
+          }
+
+          result=0
+          run_guest x86_64 -machine q35 \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file=vars-epub.fd \
+            -drive file="$(ls usb/*.img | head -1)",format=raw,if=ide,snapshot=on || result=1
+          run_guest x86_gcc2h -machine pc \
+            -drive file="$(find images -name system32.iso)",format=raw,if=ide,snapshot=on || result=1
+          exit ${result}
+
       - name: Upload guest screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -454,4 +515,5 @@ jobs:
             serial.log
             serial-combined.log
             ovmf-files.txt
+            serial-epub-*.log
           retention-days: 14
