@@ -60,7 +60,8 @@ AddFilesToHaikuImage home config settings kernel drivers
 	: <x270-settings>rmi4_smbus : rmi4_smbus ;
 
 # test: RAW translator test, see .github/x270/raw
-local rawFiles = test-raw.sh canon.cr3 nikon.nef sony.arw iphone.dng leica-mono.dng ;
+local rawFiles = test-raw.sh canon.cr3 nikon.nef sony.arw iphone.dng leica-mono.dng
+	sony-a7m4.arw ;
 SEARCH on <raw-test>$(rawFiles) = [ FDirName $(HAIKU_TOP) .github x270 raw ] ;
 AddFilesToHaikuImage home tests raw : <raw-test>$(rawFiles)
 	raw_translator_test stream_buffer_test ;

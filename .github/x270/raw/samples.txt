@@ -3,3 +3,4 @@ dd6405aeb33b0cd5bf66c98ba98ccbb478a765450cfd130810e470dab8d1f4b4 nikon.nef https
 4df7981ac4baec9648b4f106751ea4b09a6e27bc70a15f8ef09bec051fec362d sony.arw https://raw.pixls.us/getfile.php/2346/nice/Sony%20-%20DSLR-A100%20-%20compressed%20%283:2%29.ARW
 7a2a9747a0cb1537007233ce7e8b7233c5ee641d683b7b3da29e22387994a0d7 iphone.dng https://raw.pixls.us/getfile.php/1207/nice/Apple%20-%20iPhone%20SE%20-%2016bit%20%284:3%29.dng
 3fb74d1fc402daaa48a9c3f1d6279d7e85fb58dfdaf816f036927d49ab228977 leica-mono.dng https://raw.pixls.us/getfile.php/1087/nice/Leica%20-%20M%20Monochrom%20%28Typ%20246%29%20-%2012bit%20%283:2%29.DNG
+d453005714327addd75bcb99c1c6223173dc92f2a59542d82e6761ef0e0e7571 sony-a7m4.arw https://raw.pixls.us/getfile.php/6930/nice/Sony%20-%20ILCE-7M4%20-%204:3.ARW
