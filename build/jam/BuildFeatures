@@ -611,13 +611,39 @@ if [ IsPackageAvailable libdvdnav_devel ] {
 
 
 # libraw
-if [ IsPackageAvailable libraw_devel ] {
+if $(architecture) = x86_64 && $(HAIKU_NO_DOWNLOADS) != 1
+	&& $(HAIKU_IS_BOOTSTRAP) != 1 {
+	# The build packages have LibRaw 0.20.2 of 2020, which can't read the files
+	# of newer cameras. These packages are built by
+	# build/scripts/build_libraw_package. The HaikuImage definition adds the
+	# first one to the image, and repositories/Renku to the package repository.
+	local url = https://github.com/RenkuOS/Source/releases/download/firmware-mirror ;
+	local base = libraw25-0.22.3-2-x86_64.hpkg ;
+	local devel = libraw25_devel-0.22.3-2-x86_64.hpkg ;
+	local baseFile = [ DownloadFile $(base) : $(url)/$(base) :
+		: d6089a3eea62f3dd6b9de1d47ac1e8d7e6a8e44d948be2d17e1fc67e3b0e8be0 ] ;
+	local develFile = [ DownloadFile $(devel) : $(url)/$(devel) :
+		: 3ae4739b637c763fab053e960949a9a5fa15d02dcb9c243954573775029266e9 ] ;
+
+	local directory = [ FDirName $(HAIKU_OPTIONAL_BUILD_PACKAGES_DIR)
+		$(base:B) ] ;
+	# both are extracted to the same directory, one after the other
+	Depends $(directory:G=libraw-devel) : $(directory:G=libraw-base) ;
+	SetBuildFeatureAttribute libraw : libraries
+		: [ ExtractArchive $(directory:G=libraw-base) : lib/libraw_r.so.25
+			: $(baseFile) : extracted-libraw-base ] ;
+	SetBuildFeatureAttribute libraw : headers
+		: [ ExtractArchive $(directory:G=libraw-devel) : develop/headers
+			: $(develFile) : extracted-libraw-devel ] : devel ;
+	SetBuildFeatureAttribute libraw : devel:directory : $(directory) ;
+	EnableBuildFeatures libraw libraw25 ;
+} else if [ IsPackageAvailable libraw_devel ] {
 	ExtractBuildFeatureArchives libraw :
 		file: base libraw
 			runtime: lib
 		file: devel libraw_devel
 			depends: base
-			libraries: $(developLibDir)/libraw.so
+			libraries: $(developLibDir)/libraw_r.so
 			headers: $(developHeadersDir)
 		;
 
