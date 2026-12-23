@@ -22,3 +22,8 @@ done
 # To launch certain applications at boot-up, put links to those applications in
 # the above boot launch directory.
 
+
+# test images only: run the EROFS test once the desktop is up; the result
+# goes to /boot/home/tests/erofs/result.txt and the syslog
+(sleep 20; bash /boot/home/tests/erofs/test-erofs.sh 2>&1 \
+	| tee /boot/home/tests/erofs/result.txt > /dev/dprintf) &
