@@ -49,6 +49,11 @@ if $(HAIKU_BUILD_TYPE) = regular {
 	packages += mediatek_wifi_firmwares ;
 	packages += realtek_rtw88_wifi_firmwares ;
 	packages += intel_sof_baytrail_firmware ;
+	if [ FIsBuildFeatureEnabled libraw25 ] {
+		# haiku_datatranslators needs it, and HaikuPorts does not have it:
+		# without it here, installed systems could not update
+		packages += <download>libraw25-0.22.3-2-x86_64.hpkg ;
+	}
 }
 
 local webPositiveIsAvailable ;
