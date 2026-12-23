@@ -123,7 +123,7 @@ status_t
 RAWTranslator::DerivedIdentify(BPositionIO *stream,
 	const translation_format *format, BMessage *settings,
 	translator_info *info, uint32 outType)
-{
+try {
 	if (!outType)
 		outType = B_TRANSLATOR_BITMAP;
 	if (outType != B_TRANSLATOR_BITMAP)
@@ -141,8 +141,6 @@ RAWTranslator::DerivedIdentify(BPositionIO *stream,
 		status = raw.Identify();
 	} catch (status_t error) {
 		status = error;
-	} catch (...) {
-		status = B_NO_MEMORY;
 	}
 
 	if (status < B_OK)
@@ -179,6 +177,9 @@ RAWTranslator::DerivedIdentify(BPositionIO *stream,
 	strcpy(info->MIME, "image/x-vnd.photo-raw");
 
 	return B_OK;
+} catch (...) {
+	// also from the constructors of the decoder
+	return B_NO_MEMORY;
 }
 
 
@@ -201,7 +202,7 @@ status_t
 RAWTranslator::DerivedTranslate(BPositionIO* stream,
 	const translator_info* info, BMessage* settings,
 	uint32 outType, BPositionIO* target, int32 baseType)
-{
+try {
 	if (!outType)
 		outType = B_TRANSLATOR_BITMAP;
 	if (outType != B_TRANSLATOR_BITMAP || baseType != 0)
@@ -243,11 +244,6 @@ RAWTranslator::DerivedTranslate(BPositionIO* stream,
 	status_t status;
 
 	try {
-#ifdef USES_LIBRAW
-		if (!headerOnly)
-			raw.LoadAll();
-				// it can do without that, too
-#endif
 		status = raw.Identify();
 
 		if (status == B_OK && settings) {
@@ -356,6 +352,8 @@ RAWTranslator::DerivedTranslate(BPositionIO* stream,
 		return B_IO_ERROR;
 
 	return B_OK;
+} catch (...) {
+	return B_NO_MEMORY;
 }
 
 

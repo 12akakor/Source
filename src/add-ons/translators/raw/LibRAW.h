@@ -67,7 +67,6 @@ public:
 								LibRAW(BPositionIO& stream);
 								~LibRAW();
 
-			status_t			LoadAll();
 			status_t			Identify();
 			status_t			ReadImageAt(uint32 index, uint8*& outputBuffer,
 									size_t& bufferSize);
@@ -96,8 +95,6 @@ private:
 
 			LibRaw*				fRaw;
 			LibRaw_haiku_datastream* fDatastream;
-			void*				fData;
-			size_t				fDataSize;
 };
 
 

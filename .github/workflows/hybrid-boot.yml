@@ -182,6 +182,15 @@ jobs:
               if [ "${ARCH}" = x86_64 ]; then
                 # the native 64-bit EFI loader, for firmware that only runs 64-bit images
                 jam -q -j"$(nproc)" haiku_loader.efi
+                # what installed systems update from: the translators package
+                # and the LibRaw it requires must both be in it
+                jam -q -j"$(nproc)" build "<repository>Renku"
+                REPO=objects/haiku/x86_64/packaging/repositories/Renku
+                ls -l "${REPO}/packages"
+                export LD_LIBRARY_PATH="$PWD/objects/linux/lib"
+                PACKAGE=$(find objects/linux -path "*/tools/package/package" -type f | head -n 1)
+                "${PACKAGE}" list -i "${REPO}"/packages/haiku_datatranslators-*.hpkg | grep "lib:libraw_r"
+                "${PACKAGE}" list -i "${REPO}"/packages/libraw25-*.hpkg | grep "lib:libraw_r"
               fi
             '
 

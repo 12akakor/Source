@@ -615,8 +615,8 @@ if $(architecture) = x86_64 && $(HAIKU_NO_DOWNLOADS) != 1
 	&& $(HAIKU_IS_BOOTSTRAP) != 1 {
 	# The build packages have LibRaw 0.20.2 of 2020, which can't read the files
 	# of newer cameras. These packages are built by
-	# build/scripts/build_libraw_package; the HaikuImage definition adds the
-	# first one to the image.
+	# build/scripts/build_libraw_package. The HaikuImage definition adds the
+	# first one to the image, and repositories/Renku to the package repository.
 	local url = https://github.com/RenkuOS/Source/releases/download/firmware-mirror ;
 	local base = libraw25-0.22.3-1-x86_64.hpkg ;
 	local devel = libraw25_devel-0.22.3-1-x86_64.hpkg ;

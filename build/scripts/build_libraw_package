@@ -18,7 +18,8 @@
 # x86_64 build: jam -q "<build>package"
 #
 # Usage: build_libraw_package <generated directory> <cross tools prefix>
-#	<work directory>
+#	<new work directory>
+# The cross tools prefix is an absolute path.
 
 set -euo pipefail
 
@@ -76,13 +77,13 @@ SYSROOT_PACKAGES="
 
 if [ $# -ne 3 ]; then
 	echo "usage: $0 <generated directory> <cross tools prefix>" \
-		"<work directory>" >&2
+		"<new work directory>" >&2
 	exit 1
 fi
 
 generated=$(cd "$1" && pwd)
 cross=$2
-mkdir -p "$3"
+mkdir "$3"
 work=$(cd "$3" && pwd)
 export LC_ALL=C
 umask 022
@@ -94,29 +95,19 @@ export LD_LIBRARY_PATH="${packageTool%/*/release/tools/package/package}/lib"
 
 # what the library is linked with
 sysroot=$work/sysroot
-if [ ! -d "$sysroot" ]; then
-	mkdir -p "$work/download" "$sysroot.tmp/boot/system"
-	while read -r url sum; do
-		[ -n "$url" ] || continue
-		file=$work/download/${url##*/}
-		if [ ! -f "$file" ]; then
-			wget -nv -O "$file.tmp" "$url"
-			mv "$file.tmp" "$file"
-		fi
-		echo "$sum  $file" | sha256sum --check --quiet
-		"$packageTool" extract -C "$sysroot.tmp/boot/system" "$file"
-	done <<< "$SYSROOT_PACKAGES"
-	mv "$sysroot.tmp" "$sysroot"
-fi
+mkdir -p "$work/download" "$sysroot/boot/system"
+while read -r url sum; do
+	[ -n "$url" ] || continue
+	file=$work/download/${url##*/}
+	wget -nv -O "$file" "$url"
+	echo "$sum  $file" | sha256sum --check --quiet
+	"$packageTool" extract -C "$sysroot/boot/system" "$file"
+done <<< "$SYSROOT_PACKAGES"
 
 # the source
-if [ ! -d "$work/LibRaw" ]; then
-	git clone --quiet https://github.com/LibRaw/LibRaw "$work/LibRaw.tmp"
-	mv "$work/LibRaw.tmp" "$work/LibRaw"
-fi
+git clone --quiet https://github.com/LibRaw/LibRaw "$work/LibRaw"
 cd "$work/LibRaw"
-git reset --quiet --hard "$COMMIT"
-git clean --quiet -fdx
+git checkout --quiet "$COMMIT"
 while read -r fix _; do
 	[ -n "$fix" ] || continue
 	git cherry-pick --no-commit "$fix"
@@ -155,7 +146,6 @@ library=libraw_r.so.$ABI.0.0
 "${cross}strip" --strip-unneeded "$library"
 
 # the packages
-rm -rf "$work/base" "$work/devel" "$work/packages"
 mkdir -p "$work/empty" "$work/base/lib" "$work/devel/develop/lib" \
 	"$work/devel/develop/headers/libraw" "$work/packages"
 cp "$library" "$work/base/lib/"

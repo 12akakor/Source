@@ -260,9 +260,7 @@ LibRAW::LibRAW(BPositionIO& stream)
 	:
 	fProgressMonitor(NULL),
 	fRaw(new LibRaw()),
-	fDatastream(new LibRaw_haiku_datastream(&stream)),
-	fData(NULL),
-	fDataSize(0)
+	fDatastream(new LibRaw_haiku_datastream(&stream))
 {
 	CALLED();
 }
@@ -272,37 +270,10 @@ LibRAW::~LibRAW()
 {
 	delete fRaw;
 	delete fDatastream;
-	free(fData);
 }
 
 
 //	#pragma mark -
-
-
-/*!	Reads the whole file, which Identify() then uses instead of the stream.
-	LibRaw reads compressed images byte by byte: from memory, that takes less
-	time.
-*/
-status_t
-LibRAW::LoadAll()
-{
-	CALLED();
-	off_t size = fDatastream->size();
-	if (size <= 0 || size > INT_MAX)
-		return B_BAD_VALUE;
-	void* data = malloc(size);
-	if (data == NULL)
-		return B_NO_MEMORY;
-	ssize_t bytesRead = fDatastream->fStream->ReadAt(0, data, size);
-	if (bytesRead != size) {
-		free(data);
-		return bytesRead < 0 ? (status_t)bytesRead : B_IO_ERROR;
-	}
-	free(fData);
-	fData = data;
-	fDataSize = size;
-	return B_OK;
-}
 
 
 status_t
@@ -312,8 +283,7 @@ LibRAW::Identify()
 	fDatastream->fStream->Seek(0, SEEK_SET);
 
 	status_t status = B_NO_TRANSLATOR;
-	int ret = fData != NULL ? fRaw->open_buffer(fData, fDataSize)
-		: fRaw->open_datastream(fDatastream);
+	int ret = fRaw->open_datastream(fDatastream);
 	if (ret != LIBRAW_SUCCESS) {
 		TRACE("LibRAW::Identify() open_datastream returned %s\n",
 			libraw_strerror(ret));
