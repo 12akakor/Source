@@ -1,0 +1,223 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+#
+# Copyright 2026 Akakor. All rights reserved.
+# Distributed under the terms of the MIT License.
+#
+# Builds the libraw25 and libraw25_devel packages for x86_64, which the RAW
+# translator uses (build/jam/BuildFeatures) and which are mirrored in the
+# firmware-mirror release: LibRaw 0.22.3 with the fixes for damaged files that
+# its developers made since. Every source is pinned by commit and every package
+# it is linked with by checksum, and the files get fixed times, so the result
+# must match the SHA-256 sums in BuildFeatures. The script prints them.
+#
+# Never replace an asset of the release: a new version of the packages gets a
+# new REVISION, and with it new file names and sums.
+#
+# Needs git, wget, and the cross compiler and "package" tool of a configured
+# x86_64 build: jam -q "<build>package"
+#
+# Usage: build_libraw_package <generated directory> <cross tools prefix>
+#	<new work directory>
+# The cross tools prefix is an absolute path.
+
+set -euo pipefail
+
+VERSION=0.22.3
+REVISION=2
+ABI=25
+COMMIT=cf02d66eb5c19d4e46df7aee0582e47a4918509a	# tag 0.22.3
+
+# From LibRaw's master branch, oldest first. Left out: fixes of decoders that
+# 0.22.3 does not have (Nikon HE, Sony ARW6), new cameras, and new features.
+FIXES="
+	86c4d21bf17b1aeec33af39a380cb66e58b76778	CVE-2026-150694
+	42f89c165763272a5482a254c446337f8048e0df	CVE-2026-150694
+	1e5818f26bd62d76dd5a2183407928ac0e17069d
+	3d749a03cde377de0d6d7c1bc56a85ea30cfb32d
+	d270dbf557ff1f68757e1b93a84b91c3c1a13ce7	CVE-2026-135167
+	2ab632347ea003c96593eff2dc3105c91f5328e2
+	66021b24ae599820b1e43f348fa9ca3e7bf3eaae
+	ae1d8d5525a61fa2c14563a81147374505952ffb
+	0961df9b2e8d20b5c8da1dfbc2e8d3960ad07228
+	38181ab0bab4346583dbb4cf3d8c98ace8470893	CVE-2026-135177
+	491ad23801bbe17be504cf8bf0285a398f83964f	CVE-2026-150718
+	ad8501069b7bc44081ec09ffc38ca6ed87b33334
+	09b14e753d741bfb1069ec486eaceb927b29f61b
+	1ff8b4c4d8c3f752971b8304cc17ed0b532a276e
+	0dddc50275e5254eab3740232a1cdcdedc82a344
+	db16f5e6c681b37225c7ab5c1f6fa987a0b630ad
+	d4bce81c88b64e312574b2e0a5bf614e8fa3564c
+	15567d2041506ba3f2299ed2770563a07eff2c98
+	f40affbe72d14264dc655b2f05a908b78dfdf495
+	09ae0866fbbbec8fe143cee926ebdc6e465da0a9
+	f2171e1b7de1d130593470e6f79e61a4f305aea8
+	0d45351ab93a7117142d65a5a5b2c165abca32ad
+	399c7a4a62706ad4fe8118240c1839acf1997cf8
+	c000f42d1fb1bd13d67481f2d79839593e94a4b2
+	6318528b27f520ad329fdd2f99e90c562145270f
+	d32e6647518371a013900c5eb865b302aa0c8759
+	b29395f48d14fb30016352b56f4b8fb15ba6582f
+	59790e6a78a2764cd75cdb3e5b7301d01acc8642
+	3ad55c348d23749079256c010193b1341343cbf9
+"
+
+PORTS=https://eu.hpkg.haiku-os.org/haikuports/master/build-packages/packages
+HAIKU=https://eu.hpkg.haiku-os.org/haiku/r1beta5/x86_64/current/packages
+SYSROOT_PACKAGES="
+	$HAIKU/haiku-r1~beta5_hrev57937_129-1-x86_64.hpkg 9326c239f2cfdcd5eddaa7b9b90c12b281f7a65008e687054eeb00bf07d16a31
+	$HAIKU/haiku_devel-r1~beta5_hrev57937_129-1-x86_64.hpkg a83287ab7ff1f89f547e377f34530ef4b69d79389daa1e012430569c18ead0d0
+	$PORTS/gcc_syslibs-13.3.0_2023_08_10-6-x86_64.hpkg 446ee35e40cb1d09a2e0be69988c89561519c79a04d2bfd49ba67c0b024b9a8c
+	$PORTS/gcc_syslibs_devel-13.3.0_2023_08_10-6-x86_64.hpkg 3db3465b7e390eb7f559690a83fa9244683582ba91322bc186d9b6f4d518ed2d
+	$PORTS/libjpeg_turbo-3.1.4.1-1-x86_64.hpkg 7db77b7e56b5f9f648334451272a97906b47cefc1e4a162a4caa9885765feb4e
+	$PORTS/libjpeg_turbo_devel-3.1.4.1-1-x86_64.hpkg b4af2f93e6a16720a3fe35ccabbbe7ef482f906a4c6c994505918404ba6d5355
+	$PORTS/zlib-1.3.2-1-x86_64.hpkg daaa0f4edf8759d4b03063da93c095708d4a687815a2bdfcad17cfd852fccd98
+	$PORTS/zlib_devel-1.3.2-1-x86_64.hpkg 813a8bd1f934bee607936f0028d67f14c8c939da6447a351430c67ea66df7901
+"
+
+if [ $# -ne 3 ]; then
+	echo "usage: $0 <generated directory> <cross tools prefix>" \
+		"<new work directory>" >&2
+	exit 1
+fi
+
+generated=$(cd "$1" && pwd)
+cross=$2
+mkdir "$3"
+work=$(cd "$3" && pwd)
+export LC_ALL=C
+umask 022
+
+# The first directory is .../objects/<host platform>
+packageTool=$(find "$generated"/objects/*/*/release/tools/package/package \
+	-type f | head -n 1)
+export LD_LIBRARY_PATH="${packageTool%/*/release/tools/package/package}/lib"
+
+# what the library is linked with
+sysroot=$work/sysroot
+mkdir -p "$work/download" "$sysroot/boot/system"
+while read -r url sum; do
+	[ -n "$url" ] || continue
+	file=$work/download/${url##*/}
+	wget -nv -O "$file" "$url"
+	echo "$sum  $file" | sha256sum --check --quiet
+	"$packageTool" extract -C "$sysroot/boot/system" "$file"
+done <<< "$SYSROOT_PACKAGES"
+
+# the source
+git clone --quiet https://github.com/LibRaw/LibRaw "$work/LibRaw"
+cd "$work/LibRaw"
+git checkout --quiet "$COMMIT"
+while read -r fix _; do
+	[ -n "$fix" ] || continue
+	git cherry-pick --no-commit "$fix"
+done <<< "$FIXES"
+
+abi=$(sed -n 's/^#define LIBRAW_SHLIB_CURRENT *//p' libraw/libraw_version.h)
+if [ "$abi" != $ABI ]; then
+	echo "LibRaw's ABI is $abi, but the packages are named for $ABI" >&2
+	exit 1
+fi
+
+# The thread safe library, with JPEG (lossy DNG), zlib (deflated DNG), and
+# OpenMP. Not with libtool, which asks the cross compiler for libraries it does
+# not have; the source files are those of LibRaw's Makefile.am.
+sources=$(sed -n '/^lib_libraw_a_SOURCES/,/[^\\]$/p' Makefile.am \
+	| grep -o 'src/[A-Za-z0-9_/]*\.cpp' | sort -u)
+flags="--sysroot=$sysroot -O2 -fPIC -fopenmp -w -I.
+	-idirafter $sysroot/boot/system/develop/headers/gcc/include
+	-DUSE_JPEG -DUSE_JPEG8 -DUSE_ZLIB"
+mkdir objects
+# shellcheck disable=SC2086
+for source in $sources; do
+	object=objects/$(echo "${source%.cpp}" | tr / _).o
+	echo "$source $object"
+done | xargs -P "$(nproc)" -n 2 sh -c \
+	'compiler=$1; flags=$2; $compiler $flags -c "$3" -o "$4"' \
+	compile "${cross}g++" "$flags"
+
+# The cross compiler only has a static libstdc++ and no libgcc_s: name the
+# shared ones, so that exceptions work across libraries.
+library=libraw_r.so.$ABI.0.0
+"${cross}g++" --sysroot="$sysroot" -shared -Wl,-soname,libraw_r.so.$ABI \
+	-Wl,--no-undefined -nodefaultlibs -o "$library" objects/*.o \
+	-L"$sysroot/boot/system/develop/lib" -ljpeg -lz -lgomp \
+	-lstdc++ -lgcc_s -lgcc -lroot
+"${cross}strip" --strip-unneeded "$library"
+
+# the packages
+mkdir -p "$work/empty" "$work/base/lib" "$work/devel/develop/lib" \
+	"$work/devel/develop/headers/libraw" "$work/packages"
+cp "$library" "$work/base/lib/"
+ln -s "$library" "$work/base/lib/libraw_r.so.$ABI"
+ln -s "../../lib/$library" "$work/devel/develop/lib/libraw_r.so"
+cp libraw/*.h "$work/devel/develop/headers/libraw/"
+
+write_info()
+{
+	# write_info <directory> <name> <summary>; the rest comes from stdin
+	description="LibRaw reads the RAW files of digital cameras. This is"
+	description+=" version $VERSION with later fixes for damaged files, built"
+	description+=" from source by build/scripts/build_libraw_package of"
+	description+=" RenkuOS, which lists them."
+	cat > "$1/.PackageInfo" <<-EOF
+		name $2
+		version $VERSION-$REVISION
+		architecture x86_64
+		summary "$3"
+		description "$description"
+		packager "RenkuOS <https://github.com/RenkuOS/Source>"
+		vendor "Haiku Project"
+		copyrights { "2008-2026 LibRaw LLC" }
+		licenses { "GNU LGPL v2.1" "CDDL v1" }
+		urls { "https://www.libraw.org/" }
+		source-urls { "https://github.com/LibRaw/LibRaw" }
+	EOF
+	cat >> "$1/.PackageInfo"
+}
+
+write_info "$work/base" libraw$ABI "Library for RAW images of digital cameras" \
+	<<EOF
+provides {
+	libraw$ABI = $VERSION-$REVISION
+	lib:libraw_r = $ABI.0.0 compat >= $ABI
+}
+requires {
+	haiku >= r1~beta5_hrev57937
+	lib:libgcc_s >= 1
+	lib:libgomp >= 1
+	lib:libjpeg >= 62
+	lib:libstdc++ >= 6
+	lib:libz >= 1
+}
+EOF
+write_info "$work/devel" libraw${ABI}_devel \
+	"Library for RAW images of digital cameras (development files)" <<EOF
+provides {
+	libraw${ABI}_devel = $VERSION-$REVISION
+	devel:libraw_r = $ABI.0.0 compat >= $ABI
+}
+requires {
+	libraw$ABI == $VERSION-$REVISION base
+}
+EOF
+
+time=$(git log -1 --format=%ct "$COMMIT")
+cd "$work"
+for part in base devel; do
+	package=$work/packages/$(sed -n 's/^name //p' $part/.PackageInfo)
+	package+=-$VERSION-$REVISION-x86_64.hpkg
+	# Add the files in a fixed order: "create" alone takes that of the
+	# directory, which differs between file systems. The packages also hold the
+	# access times, so set the times after the last command that reads there.
+	find $part ! -type d ! -name .PackageInfo -printf '%P\0' | sort -z \
+		> $part.files
+	find $part -exec touch --no-dereference --date="@$time" {} +
+	# The tool reads this file before it asks for the time. Linux (relatime)
+	# leaves an access time in the future alone.
+	touch -a --date="2100-01-01 UTC" $part/.PackageInfo
+	"$packageTool" create -q -C empty -i $part/.PackageInfo "$package"
+	xargs -0 "$packageTool" add -q -C $part "$package" < $part.files
+done
+cd packages
+sha256sum ./*.hpkg
