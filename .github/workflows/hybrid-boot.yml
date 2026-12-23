@@ -114,6 +114,13 @@ jobs:
           echo "HAIKU_IMAGE_LABEL=RenkuOS" >> "$GITHUB_ENV"
           echo "RENKUOS_BUILD=${BUILD}" >> "$GITHUB_ENV"
 
+      - name: Make the EROFS test images
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq autoconf automake libtool pkg-config \
+            liblz4-dev liblzma-dev uuid-dev
+          bash .github/x270/erofs/make-test-images.sh
+
       - name: Configure and build
         env:
           IMAGE: ${{ steps.img.outputs.image }}
@@ -195,7 +202,7 @@ jobs:
     name: boot 32-bit EFI, 64-bit kernel
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -396,6 +403,56 @@ jobs:
             echo "::error::Kernel failed after the banner"; exit 1
           fi
 
+      # Test images only: boot the USB image to the desktop, where the
+      # UserBootscript runs /boot/home/tests/erofs/test-erofs.sh and
+      # writes its output to the syslog (and so to the serial port).
+      - name: EROFS test in the running system
+        timeout-minutes: 20
+        run: |
+          set -uo pipefail
+          sudo apt-get install -y -qq ovmf socat
+          USB="$(ls usb/*.img | head -1)"
+          ACCEL=tcg
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm && ACCEL=kvm
+          fi
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd vars-er.fd
+          : > serial-erofs.log
+          qemu-system-x86_64 -machine q35 -cpu max -smp 2 -m 2048 \
+            -accel ${ACCEL} \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file=vars-er.fd \
+            -drive file="${USB}",format=raw,if=ide,snapshot=on \
+            -display none -serial file:serial-erofs.log \
+            -monitor unix:mon-er.sock,server,nowait -no-reboot &
+          QEMU=$!
+          trap "kill ${QEMU} 2>/dev/null || true" EXIT
+
+          done_re='ALL TESTS PASSED|SOME TESTS FAILED|Kernel Debugging Land|^PANIC:'
+          elapsed=0
+          while ! grep -qaE "${done_re}" serial-erofs.log; do
+            if ! kill -0 "${QEMU}" 2>/dev/null; then
+              echo "::error::QEMU exited after ${elapsed}s"; break
+            fi
+            if [ ${elapsed} -ge 900 ]; then
+              echo "::error::no test result after ${elapsed}s"; break
+            fi
+            # Enter picks "Try it out" in the first boot prompt
+            if grep -qa "app_server" serial-erofs.log; then
+              echo "sendkey ret" | socat - UNIX-CONNECT:mon-er.sock >/dev/null || true
+            fi
+            sleep 20
+            elapsed=$(( elapsed + 20 ))
+          done
+          sleep 5
+          kill "${QEMU}" 2>/dev/null; wait "${QEMU}" 2>/dev/null
+
+          grep -aE '^(OK|FAIL) |^  |TESTS PASSED|TESTS FAILED|^erofs:' \
+            serial-erofs.log | tee erofs-result.txt
+          { echo "### EROFS test"; echo '```'
+            cat erofs-result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          grep -qa 'ALL TESTS PASSED' serial-erofs.log
+
       - name: Upload guest screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -454,4 +511,5 @@ jobs:
             serial.log
             serial-combined.log
             ovmf-files.txt
+            serial-erofs.log
           retention-days: 14
