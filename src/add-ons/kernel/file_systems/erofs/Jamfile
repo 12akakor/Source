@@ -6,15 +6,42 @@ UsePrivateHeaders shared file_systems ;
 UsePrivateKernelHeaders ;
 UseHeaders [ FDirName $(HAIKU_TOP) src add-ons kernel file_systems shared ]
 	: true ;
+UseBuildFeatureHeaders zlib ;
+
+Includes [ FGristFiles ExtentCache.cpp ]
+	: [ BuildFeatureAttribute zlib : headers ] ;
+
+local zstdKernelLib ;
+if [ FIsBuildFeatureEnabled zstd ] {
+	SubDirC++Flags -DZSTD_ENABLED ;
+	UseBuildFeatureHeaders zstd ;
+	Includes [ FGristFiles ExtentCache.cpp ]
+		: [ BuildFeatureAttribute zstd : headers ] ;
+	zstdKernelLib = kernel_libzstd.a ;
+}
+
+SEARCH_SOURCE
+	+= [ FDirName $(HAIKU_TOP) src add-ons kernel file_systems shared xz ] ;
 
 KernelAddon erofs :
 	kernel_interface.cpp
+	CompressedMap.cpp
 	DirectoryIterator.cpp
+	ExtentCache.cpp
 	Inode.cpp
 	Volume.cpp
 
 	crc32.cpp
 	DeviceOpener.cpp
+
+	xz_crc32.c
+	xz_dec_bcj.c
+	xz_dec_lzma2.c
+	xz_dec_stream.c
+	:
+	kernel_liblz4.a
+	kernel_libz.a
+	$(zstdKernelLib)
 ;
 
 SEARCH on [ FGristFiles crc32.cpp DeviceOpener.cpp ]

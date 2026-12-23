@@ -10,12 +10,14 @@
 #include <sys/stat.h>
 #include <sys/uio.h>
 
+#include "CompressedMap.h"
 #include "Volume.h"
 
 
 class Inode {
 public:
-								Inode(Volume* volume, ino_t id);
+								Inode(Volume* volume, ino_t id,
+									bool isPacked = false);
 								~Inode();
 
 			status_t			Init();
@@ -39,12 +41,33 @@ public:
 									size_t length) const;
 
 private:
-			struct Extent {
-				off_t			offset;
-					// on the device, or -1 for a hole
-				off_t			length;
-				bool			isInline;
+			enum ExtentType {
+				EXTENT_DIRECT,
+				EXTENT_CACHED,
+					// read it through the block cache
+				EXTENT_HOLE,
+				EXTENT_COMPRESSED,
+				EXTENT_FRAGMENT
 			};
+
+			struct Extent {
+				ExtentType		type;
+				uint64			offset;
+					// on the device, in the decompressed data or in the
+					// packed inode
+				off_t			length;
+				CompressedExtent compressed;
+			};
+
+			struct VecPosition {
+				const iovec*	vecs;
+				size_t			count;
+				uint32			index;
+				size_t			offset;
+			};
+
+			status_t			_Read(off_t pos, size_t length,
+									VecPosition& target) const;
 
 			status_t			_Map(off_t pos, Extent& extent) const;
 
@@ -62,6 +85,10 @@ private:
 			off_t				fBodyEnd;
 				// offset of what follows the inode and its xattrs: the
 				// inline tail or the chunk array
+
+			CompressedMap*		fCompressedMap;
+			bool				fIsPacked;
+				// holds the fragments of other files and is not a vnode
 
 			void*				fFileCache;
 };

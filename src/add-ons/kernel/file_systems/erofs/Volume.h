@@ -12,6 +12,9 @@
 #include "erofs.h"
 
 
+class ExtentCache;
+class Inode;
+
 // what programs should read at once, like for the other file systems
 #define EROFS_IO_SIZE	65536
 
@@ -41,6 +44,9 @@ public:
 			const erofs_super_block& SuperBlock() const
 									{ return fSuperBlock; }
 
+			ExtentCache*		Extents() const { return fExtents; }
+			const Inode*		PackedInode() const { return fPackedInode; }
+
 			status_t			InodeOffset(ino_t id, off_t* _offset) const;
 			bool				IsOnDevice(uint64 offset, uint64 length) const;
 			status_t			ReadCached(off_t offset, void* buffer,
@@ -58,6 +64,8 @@ private:
 			void*				fBlockCache;
 			uint32				fCacheBlockSize;
 			erofs_super_block	fSuperBlock;
+			ExtentCache*		fExtents;
+			Inode*				fPackedInode;
 };
 
 

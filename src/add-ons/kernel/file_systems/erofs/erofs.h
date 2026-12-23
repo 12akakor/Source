@@ -26,7 +26,15 @@
 #define EROFS_COMPAT_CHECKSUM		0x0001
 
 // incompatible features
+#define EROFS_INCOMPAT_ZERO_PADDING		0x0001
+#define EROFS_INCOMPAT_ALGORITHMS		0x0002
+	// also: extents of more than one block
 #define EROFS_INCOMPAT_CHUNKED_FILE		0x0004
+#define EROFS_INCOMPAT_HEAD_2			0x0008
+	// also: extra devices
+#define EROFS_INCOMPAT_INLINE_EXTENTS	0x0010
+#define EROFS_INCOMPAT_FRAGMENTS		0x0020
+	// also: deduplicated extents
 #define EROFS_INCOMPAT_XATTR_PREFIXES	0x0040
 
 struct erofs_super_block {
@@ -47,7 +55,8 @@ struct erofs_super_block {
 		// not terminated when it has 16 characters
 	uint32	feature_incompat;
 	uint16	compression;
-		// algorithm bitmap or LZ4 window size, 0 without compression
+		// algorithm bitmap with EROFS_INCOMPAT_ALGORITHMS, otherwise the LZ4
+		// window size
 	uint16	extra_devices;
 	uint16	device_table_slot;
 	uint8	directory_block_bits;
@@ -55,6 +64,7 @@ struct erofs_super_block {
 	uint8	xattr_prefix_count;
 	uint32	xattr_prefix_start;
 	uint64	packed_nid;
+		// inode with the fragments of other files, or 0
 	uint8	reserved[24];
 } _PACKED;
 
@@ -124,6 +134,70 @@ struct erofs_chunk_index {
 	uint16	start_block_high;
 	uint16	device;
 	uint32	start_block;
+} _PACKED;
+
+
+// Compressed files: a header, aligned to 8 bytes, and the index follow the
+// xattrs, see CompressedMap.
+#define EROFS_MAX_EXTENT_SIZE			(1024 * 1024)
+#define EROFS_MAX_EXTENT_LENGTH			(12 * 1024 * 1024)
+	// decompressed
+#define EROFS_MAX_COMPACT_CLUSTER_BITS	14
+#define EROFS_LZMA_MAX_DICTIONARY_SIZE	(8 * 1024 * 1024)
+#define EROFS_ZSTD_MAX_WINDOW_BITS		20
+
+enum {
+	EROFS_ALGORITHM_LZ4		= 0,
+	EROFS_ALGORITHM_LZMA	= 1,
+	EROFS_ALGORITHM_DEFLATE	= 2,
+	EROFS_ALGORITHM_ZSTD	= 3,
+	EROFS_ALGORITHM_NONE	= 4
+		// not on disk
+};
+
+// erofs_map_header::advise
+#define EROFS_MAP_LARGE_PACKS			0x0001
+	// compact index
+#define EROFS_MAP_EXTENT_RECORDS		0x0001
+	// full index
+#define EROFS_MAP_BIG_EXTENTS_1			0x0002
+#define EROFS_MAP_BIG_EXTENTS_2			0x0004
+#define EROFS_MAP_INLINE				0x0008
+#define EROFS_MAP_INTERLACED			0x0010
+#define EROFS_MAP_FRAGMENT				0x0020
+
+// erofs_map_header::cluster_bits
+#define EROFS_MAP_ALL_IN_FRAGMENT		0x80
+
+struct erofs_map_header {
+	uint32	tail;
+		// offset of the fragment, or the inline size in the upper half
+	uint16	advise;
+	uint8	algorithms;
+		// for EROFS_CLUSTER_HEAD_1 and, in the upper half, _HEAD_2
+	uint8	cluster_bits;
+		// lower half: added to block_bits
+} _PACKED;
+
+enum {
+	EROFS_CLUSTER_PLAIN		= 0,
+		// a head as well, but not compressed
+	EROFS_CLUSTER_HEAD_1	= 1,
+	EROFS_CLUSTER_NO_HEAD	= 2,
+	EROFS_CLUSTER_HEAD_2	= 3
+};
+#define EROFS_CLUSTER_TYPE_MASK			0x3
+#define EROFS_CLUSTER_BLOCK_COUNT		0x0800
+	// the distance to the head is the block count of the extent instead
+
+struct erofs_cluster_index {
+	uint16	advise;
+	uint16	offset;
+	union {
+		uint32	block;
+		uint16	distance[2];
+			// to the head and to the next one
+	};
 } _PACKED;
 
 
