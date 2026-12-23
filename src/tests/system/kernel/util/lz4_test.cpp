@@ -280,6 +280,24 @@ round_trip(const char* name, const Buffer& input)
 	CHECK(output.GuardsIntact(), "%s/%zu: decompress overran", name,
 		input.size());
 
+	// Every prefix must decompress on its own, here a few of them.
+	const size_t partSizes[] = { 0, 1, input.size() / 3, input.size() / 2,
+		input.size() - 1, input.size() };
+	for (size_t i = 0; i < sizeof(partSizes) / sizeof(partSizes[0]); i++) {
+		size_t partSize = partSizes[i];
+		if (partSize > input.size())
+			continue;
+		GuardedBuffer part(partSize);
+		ssize_t size = lz4_decompress_partial(compressed.Data(),
+			compressedSize, part.Data(), partSize);
+		CHECK(size == (ssize_t)partSize
+				&& same_bytes(part.Data(), input.data(), partSize),
+			"%s/%zu: partial of %zu failed (%zd)", name, input.size(),
+			partSize, size);
+		CHECK(part.GuardsIntact(), "%s/%zu: partial overran", name,
+			input.size());
+	}
+
 	if (input.size() > 0) {
 		GuardedBuffer shortOutput(input.size() - 1);
 		ssize_t shortSize = lz4_decompress(compressed.Data(), compressedSize,
@@ -483,10 +501,15 @@ test_fuzz()
 		GuardedBuffer output(capacity);
 		ssize_t result = lz4_decompress(source, block.size(), output.Data(),
 			capacity);
+		ssize_t partResult = lz4_decompress_partial(source, block.size(),
+			output.Data(), capacity);
 		free(source);
 
 		CHECK(result <= (ssize_t)capacity, "fuzz %d: result %zd > %zu", i,
 			result, capacity);
+		CHECK(partResult <= (ssize_t)capacity
+				&& (result < 0 || partResult == result),
+			"fuzz %d: partial gave %zd, not %zd", i, partResult, result);
 		CHECK(output.GuardsIntact(), "fuzz %d: decompress overran", i);
 		if (result >= 0)
 			accepted++;
