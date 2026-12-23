@@ -94,7 +94,8 @@ LibRaw_haiku_datastream::read(void *ptr, size_t sz, size_t nmemb)
 	if (sz == 0 || nmemb == 0 || nmemb > (size_t)INT_MAX / sz)
 		return 0;
 
-	// like fread(): the number of items read, none after an error
+	// the number of items, with one that is only partly read, as LibRaw's own
+	// streams count them; none after an error
 	ssize_t bytesRead = buffer->Read(ptr, sz * nmemb);
 	if (bytesRead < 0)
 		RETURN("ERROR2", 0);
@@ -393,9 +394,16 @@ LibRAW::ImageAt(uint32 index, image_data_info& info) const
 	// what ReadImageAt() delivers, rotated if needed; also known before it
 	int width;
 	int height;
-	int colors;
-	int bitsPerSample;
-	fRaw->get_mem_image_format(&width, &height, &colors, &bitsPerSample);
+	if ((fRaw->imgdata.progress_flags & LIBRAW_PROGRESS_LOAD_RAW) != 0) {
+		int colors;
+		int bitsPerSample;
+		fRaw->get_mem_image_format(&width, &height, &colors, &bitsPerSample);
+	} else {
+		// this one knows about the half size before the image is decoded
+		fRaw->adjust_sizes_info_only();
+		width = S.iwidth;
+		height = S.iheight;
+	}
 
 	info.width = S.width;
 	info.height = S.height;
