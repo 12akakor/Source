@@ -250,9 +250,12 @@ read_extra_length(const uint8_t*& ip, const uint8_t* ipEnd, size_t& length,
 }
 
 
-ssize_t
-lz4_decompress(const void* _src, size_t srcSize, void* _dst,
-	size_t dstCapacity)
+/*!	Decompresses a block. If \a partial is true, a full output buffer ends the
+	decompression instead of being an error.
+*/
+static ssize_t
+decompress(const void* _src, size_t srcSize, void* _dst, size_t dstCapacity,
+	bool partial)
 {
 	if ((_src == NULL && srcSize != 0) || (_dst == NULL && dstCapacity != 0)
 		|| dstCapacity > kMaxInputSize) {
@@ -266,6 +269,8 @@ lz4_decompress(const void* _src, size_t srcSize, void* _dst,
 	uint8_t* const opEnd = dst + dstCapacity;
 
 	while (true) {
+		if (partial && op == opEnd)
+			return dstCapacity;
 		if (ip >= ipEnd) {
 			// The block must end with a literals-only sequence.
 			return B_BAD_DATA;
@@ -283,15 +288,18 @@ lz4_decompress(const void* _src, size_t srcSize, void* _dst,
 		}
 		if (literalLength > (size_t)(ipEnd - ip))
 			return B_BAD_DATA;
-		if (literalLength > (size_t)(opEnd - op))
-			return B_BUFFER_OVERFLOW;
+		if (literalLength > (size_t)(opEnd - op)) {
+			if (!partial)
+				return B_BUFFER_OVERFLOW;
+			memcpy(op, ip, opEnd - op);
+			return dstCapacity;
+		}
 
 		if (literalLength != 0) {
 			memcpy(op, ip, literalLength);
 			ip += literalLength;
 			op += literalLength;
 		}
-
 		// The last sequence ends after its literals; its match length nibble
 		// is ignored.
 		if (ip == ipEnd)
@@ -308,12 +316,16 @@ lz4_decompress(const void* _src, size_t srcSize, void* _dst,
 		if (matchLength == 15) {
 			ssize_t status = read_extra_length(ip, ipEnd, matchLength,
 				dstCapacity, B_BUFFER_OVERFLOW);
-			if (status != B_OK)
+			// When the length exceeds the capacity, so does the match.
+			if (status != B_OK && (!partial || status != B_BUFFER_OVERFLOW))
 				return status;
 		}
 		matchLength += kMinMatch;
-		if (matchLength > (size_t)(opEnd - op))
-			return B_BUFFER_OVERFLOW;
+		if (matchLength > (size_t)(opEnd - op)) {
+			if (!partial)
+				return B_BUFFER_OVERFLOW;
+			matchLength = opEnd - op;
+		}
 
 		const uint8_t* match = op - offset;
 		if (offset >= matchLength) {
@@ -333,4 +345,19 @@ lz4_decompress(const void* _src, size_t srcSize, void* _dst,
 			}
 		}
 	}
+}
+
+
+ssize_t
+lz4_decompress(const void* src, size_t srcSize, void* dst, size_t dstCapacity)
+{
+	return decompress(src, srcSize, dst, dstCapacity, false);
+}
+
+
+ssize_t
+lz4_decompress_partial(const void* src, size_t srcSize, void* dst,
+	size_t dstCapacity)
+{
+	return decompress(src, srcSize, dst, dstCapacity, true);
 }

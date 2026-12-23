@@ -48,5 +48,12 @@ ssize_t lz4_compress(const void* src, size_t srcSize, void* dst,
 ssize_t lz4_decompress(const void* src, size_t srcSize, void* dst,
 	size_t dstCapacity);
 
+/*
+ * Like lz4_decompress(), but stops without an error once dstCapacity bytes
+ * are written. The rest of the block is not checked then.
+ */
+ssize_t lz4_decompress_partial(const void* src, size_t srcSize, void* dst,
+	size_t dstCapacity);
+
 
 #endif	// KERNEL_UTIL_LZ4_H
