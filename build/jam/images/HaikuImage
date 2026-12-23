@@ -61,7 +61,11 @@ AddFilesToHaikuImage home config settings kernel drivers
 
 # test: EROFS test images, see .github/x270/erofs
 local erofsTestFiles = inline.erofs plain.erofs compact.erofs block512.erofs
-	chunk4k.erofs chunk64k.erofs lz4.erofs speed.erofs corrupt.erofs
+	chunk4k.erofs chunk64k.erofs speed.erofs
+	lz4.erofs lz4old.erofs lz4big.erofs lz4b512.erofs lzma.erofs deflate.erofs
+	zstd.erofs two.erofs fedora.erofs dedupe.erofs 48bit.erofs
+	speedlz4.erofs speedlzma.erofs
+	corrupt-inline.erofs corrupt-lz4big.erofs corrupt-fedora.erofs
 	badsum.erofs truncated.erofs test-erofs.sh ;
 SEARCH on <erofs-test>$(erofsTestFiles)
 	= [ FDirName $(HAIKU_TOP) .github x270 erofs out ] ;

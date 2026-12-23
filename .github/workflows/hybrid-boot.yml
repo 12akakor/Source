@@ -109,6 +109,7 @@ jobs:
           HAIKU_IMAGE_LABEL = "RenkuOS" ;
           HAIKU_REVISION = "${REV}" ;
           RENKUOS_BUILD = "${BUILD}" ;
+          HAIKU_IMAGE_SIZE = 1300 ;
           EOF
           echo "HAIKU_REVISION=${REV}" >> "$GITHUB_ENV"
           echo "HAIKU_IMAGE_LABEL=RenkuOS" >> "$GITHUB_ENV"
@@ -118,7 +119,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq autoconf automake libtool pkg-config \
-            liblz4-dev liblzma-dev uuid-dev
+            liblz4-dev liblzma-dev libzstd-dev zlib1g-dev uuid-dev
           bash .github/x270/erofs/make-test-images.sh
 
       - name: Configure and build

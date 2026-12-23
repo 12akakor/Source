@@ -21,7 +21,8 @@ unmount_image() {	# mountpoint device
 	diskimage unregister "$2" >/dev/null
 }
 
-for image in inline plain compact block512 chunk4k chunk64k; do
+for image in inline plain compact block512 chunk4k chunk64k \
+		lz4 lz4old lz4big lz4b512 lzma deflate zstd two fedora dedupe; do
 	mnt=/tmp/er-$image
 	if ! device=$(mount_image $image.erofs $mnt); then
 		echo "FAIL $image: could not mount"; fail=1; continue
@@ -29,7 +30,7 @@ for image in inline plain compact block512 chunk4k chunk64k; do
 	result=OK
 	wrong() { echo "  $image: $*"; result=FAIL; }
 	# large reads first, before the files are cached: inline tails and holes
-	for f in r65537 r131073 r1000000 sparse; do
+	for f in r65537 r131073 r1000000 sparse code/bash code/mixed code/zeros; do
 		[ "$(dd if=$mnt/$f bs=1M 2>/dev/null | sha256sum | cut -d' ' -f1)" \
 			= "$(grep " \./$f\$" $mnt/SHA256SUMS | cut -d' ' -f1)" ] \
 			|| wrong "large read of $f"
@@ -63,7 +64,7 @@ for image in inline plain compact block512 chunk4k chunk64k; do
 	unmount_image $mnt $device
 done
 
-for image in lz4 badsum; do
+for image in 48bit badsum; do
 	if device=$(mount_image $image.erofs /tmp/er-no); then
 		echo "FAIL $image is refused"; fail=1
 		unmount_image /tmp/er-no $device
@@ -72,22 +73,26 @@ for image in lz4 badsum; do
 	fi
 done
 
-if device=$(mount_image speed.erofs /tmp/er-speed); then
+for image in speed speedlz4 speedlzma; do
+if device=$(mount_image $image.erofs /tmp/er-speed); then
 	start=$(date +%s%N)
 	(cd /tmp/er-speed && sha256sum --quiet -c SHA256SUMS) \
-		&& echo "OK 64 MiB file, $(( ($(date +%s%N) - start) / 1000000 )) ms" \
+		&& echo "OK 64 MiB file $image, $(( ($(date +%s%N) - start) / 1000000 )) ms" \
 		|| { echo "FAIL 64 MiB file"; fail=1; }
 	unmount_image /tmp/er-speed $device
 else
-	echo "FAIL speed: could not mount"; fail=1
+	echo "FAIL $image: could not mount"; fail=1
 fi
+done
 
 # errors are fine, a crash or hang is not
-if device=$(mount_image corrupt.erofs /tmp/er-corrupt); then
+for image in inline lz4big fedora; do
+if device=$(mount_image corrupt-$image.erofs /tmp/er-corrupt); then
 	find /tmp/er-corrupt -type f -exec cat {} + >/dev/null 2>&1
 	unmount_image /tmp/er-corrupt $device
 fi
-echo "OK damaged image survived"
+echo "OK damaged image $image survived"
+done
 
 if device=$(mount_image truncated.erofs /tmp/er-truncated); then
 	ls -lR /tmp/er-truncated >/dev/null 2>&1
