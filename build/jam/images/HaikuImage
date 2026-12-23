@@ -59,5 +59,11 @@ SEARCH on <x270-settings>rmi4_smbus = [ FDirName $(HAIKU_TOP) .github x270 ] ;
 AddFilesToHaikuImage home config settings kernel drivers
 	: <x270-settings>rmi4_smbus : rmi4_smbus ;
 
+# test: EPUB translator test, see .github/x270/epub
+local epubFiles = test-epub.sh alice.epub alice.txt ;
+SEARCH on <epub-test>$(epubFiles) = [ FDirName $(HAIKU_TOP) .github x270 epub ] ;
+AddFilesToHaikuImage home tests epub : <epub-test>$(epubFiles)
+	epub_core_test epub_translator_test ;
+
 # import what is shared by all images
 include [ FDirName $(HAIKU_BUILD_RULES_DIR) images definitions common-tail ] ;
