@@ -137,6 +137,31 @@ make_dng(BPositionIO& file, bool monochrome)
 //	#pragma mark - tests
 
 
+static void
+test_header(BPositionIO& file, const translator_info& info, bool halfSize,
+	const BBitmap* bitmap, const char* name, const char* what)
+{
+	BMessage settings;
+	settings.AddBool(B_TRANSLATOR_EXT_HEADER_ONLY, true);
+	settings.AddBool("raw:half_size", halfSize);
+	BMallocIO output;
+	status_t status = BTranslatorRoster::Default()->Translate(&file, &info,
+		&settings, &output, B_TRANSLATOR_BITMAP);
+	bool matches = status == B_OK
+		&& output.BufferLength() == sizeof(TranslatorBitmap);
+	if (matches) {
+		TranslatorBitmap header;
+		memcpy(&header, output.Buffer(), sizeof(header));
+		swap_data(B_UINT32_TYPE, &header, sizeof(header),
+			B_SWAP_BENDIAN_TO_HOST);
+		matches = header.bounds == bitmap->Bounds()
+			&& header.rowBytes == (uint32)bitmap->BytesPerRow()
+			&& header.dataSize == (uint32)bitmap->BitsLength();
+	}
+	check(matches, name, what);
+}
+
+
 static BBitmap*
 test_file(BPositionIO& file, const char* name)
 {
@@ -160,23 +185,23 @@ test_file(BPositionIO& file, const char* name)
 	if (status != B_OK || bitmap == NULL)
 		return NULL;
 
-	BMessage headerOnly;
-	headerOnly.AddBool(B_TRANSLATOR_EXT_HEADER_ONLY, true);
-	BMallocIO output;
-	TranslatorBitmap header;
-	status = roster->Translate(&file, &info, &headerOnly, &output,
+	test_header(file, info, false, bitmap, name,
+		"the header alone is that of the image");
+
+	BMessage halfSize;
+	halfSize.AddBool("raw:half_size", true);
+	BBitmapStream halfStream;
+	BBitmap* halfBitmap = NULL;
+	status = roster->Translate(&file, &info, &halfSize, &halfStream,
 		B_TRANSLATOR_BITMAP);
-	bool complete = status == B_OK
-		&& output.BufferLength() == sizeof(TranslatorBitmap);
-	if (complete) {
-		memcpy(&header, output.Buffer(), sizeof(header));
-		swap_data(B_UINT32_TYPE, &header, sizeof(header),
-			B_SWAP_BENDIAN_TO_HOST);
-		complete = header.bounds == bitmap->Bounds()
-			&& header.rowBytes == (uint32)bitmap->BytesPerRow()
-			&& header.dataSize == (uint32)bitmap->BitsLength();
-	}
-	check(complete, name, "the header alone is that of the image");
+	if (status == B_OK)
+		status = halfStream.DetachBitmap(&halfBitmap);
+	if (status == B_OK && halfBitmap != NULL) {
+		test_header(file, info, true, halfBitmap, name,
+			"the header alone is that of the image in half size");
+		delete halfBitmap;
+	} else
+		check(false, name, "decoded in half size");
 
 	BMessage dataOnly;
 	dataOnly.AddBool(B_TRANSLATOR_EXT_DATA_ONLY, true);
