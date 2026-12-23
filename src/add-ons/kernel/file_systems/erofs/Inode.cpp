@@ -7,6 +7,8 @@
 
 #include "Inode.h"
 
+#include <new>
+
 #include <limits.h>
 #include <string.h>
 
@@ -14,11 +16,13 @@
 #include <kernel.h>
 #include <KernelExport.h>
 
+#include "ExtentCache.h"
+
 
 #define ERROR(x...) dprintf("erofs: " x)
 
 
-Inode::Inode(Volume* volume, ino_t id)
+Inode::Inode(Volume* volume, ino_t id, bool isPacked)
 	:
 	fVolume(volume),
 	fID(id),
@@ -30,6 +34,8 @@ Inode::Inode(Volume* volume, ino_t id)
 	fSize(0),
 	fData(0),
 	fBodyEnd(0),
+	fCompressedMap(NULL),
+	fIsPacked(isPacked),
 	fFileCache(NULL)
 {
 	fModificationTime.tv_sec = 0;
@@ -41,6 +47,7 @@ Inode::~Inode()
 {
 	if (fFileCache != NULL)
 		file_cache_delete(fFileCache);
+	delete fCompressedMap;
 }
 
 
@@ -121,9 +128,24 @@ Inode::Init()
 		return B_BAD_DATA;
 	fSize = size;
 
-	switch (EROFS_FORMAT_LAYOUT(fFormat)) {
+	const uint32 layout = EROFS_FORMAT_LAYOUT(fFormat);
+	switch (layout) {
 		case EROFS_LAYOUT_FLAT_PLAIN:
 		case EROFS_LAYOUT_FLAT_INLINE:
+			break;
+		case EROFS_LAYOUT_COMPRESSED_FULL:
+		case EROFS_LAYOUT_COMPRESSED_COMPACT:
+			if (fVolume->Extents() == NULL)
+				return B_BAD_DATA;
+			if (fSize == 0)
+				break;
+			fCompressedMap = new(std::nothrow) CompressedMap(fVolume, fBodyEnd,
+				fSize, layout == EROFS_LAYOUT_COMPRESSED_COMPACT);
+			if (fCompressedMap == NULL)
+				return B_NO_MEMORY;
+			status = fCompressedMap->Init();
+			if (status != B_OK)
+				return status;
 			break;
 		case EROFS_LAYOUT_CHUNK_BASED:
 			if ((fData & ~(EROFS_CHUNK_BITS_MASK | EROFS_CHUNK_INDEXES)) == 0)
@@ -131,11 +153,11 @@ Inode::Init()
 			// fall through
 		default:
 			ERROR("inode %" B_PRIdINO ": data layout %u (%#" B_PRIx32 ") is "
-				"not supported\n", fID, EROFS_FORMAT_LAYOUT(fFormat), fData);
+				"not supported\n", fID, layout, fData);
 			return B_NOT_SUPPORTED;
 	}
 
-	if (IsFile()) {
+	if (IsFile() && !fIsPacked) {
 		fFileCache = file_cache_create(fVolume->ID(), fID, fSize);
 		if (fFileCache == NULL)
 			return B_NO_MEMORY;
@@ -190,72 +212,10 @@ Inode::ReadPages(off_t pos, const iovec* vecs, size_t count,
 		return B_OK;
 	}
 
-	size_t length = *_length;
-	if ((off_t)length > fSize - pos)
-		length = fSize - pos;
-	size_t left = length;
-	uint32 vecIndex = 0;
-	size_t vecOffset = 0;
-
-	// shortcut: one device read per chunk, even if chunks follow each other
-	// on disk; merge them when images with small chunks turn out to be slow
-	while (left > 0) {
-		Extent extent;
-		status_t status = _Map(pos, extent);
-		if (status != B_OK)
-			return status;
-
-		size_t bytes = left;
-		if ((off_t)bytes > extent.length)
-			bytes = extent.length;
-
-		if (!extent.isInline && extent.offset >= 0) {
-			file_io_vec fileVec;
-			fileVec.offset = extent.offset;
-			fileVec.length = bytes;
-			uint32 index = vecIndex;
-			size_t offset = vecOffset;
-			size_t transferred = bytes;
-			status = read_file_io_vec_pages(fVolume->Device(), &fileVec, 1,
-				vecs, count, &index, &offset, &transferred);
-			if (status != B_OK)
-				return status;
-			if (transferred != bytes)
-				return B_IO_ERROR;
-		}
-
-		// read_file_io_vec_pages() does not always move the position in the
-		// vecs, so do that here
-		off_t extentOffset = extent.offset;
-		pos += bytes;
-		left -= bytes;
-		while (bytes > 0) {
-			if (vecIndex >= count)
-				return B_BAD_VALUE;
-			size_t vecBytes = min_c(bytes, vecs[vecIndex].iov_len - vecOffset);
-			uint8* buffer = (uint8*)vecs[vecIndex].iov_base + vecOffset;
-			if (extent.isInline) {
-				status = fVolume->ReadCached(extentOffset, buffer, vecBytes);
-				extentOffset += vecBytes;
-			} else if (extent.offset < 0) {
-				if (IS_USER_ADDRESS(buffer))
-					status = user_memset(buffer, 0, vecBytes);
-				else
-					memset(buffer, 0, vecBytes);
-			}
-			if (status != B_OK)
-				return status;
-			bytes -= vecBytes;
-			vecOffset += vecBytes;
-			if (vecOffset == vecs[vecIndex].iov_len) {
-				vecIndex++;
-				vecOffset = 0;
-			}
-		}
-	}
-
-	*_length = length;
-	return B_OK;
+	if ((off_t)*_length > fSize - pos)
+		*_length = fSize - pos;
+	VecPosition target = { vecs, count, 0, 0 };
+	return _Read(pos, *_length, target);
 }
 
 
@@ -263,12 +223,25 @@ Inode::ReadPages(off_t pos, const iovec* vecs, size_t count,
 	and symbolic links. \a buffer must be in kernel memory.
 */
 status_t
-Inode::ReadCached(off_t pos, void* _buffer, size_t length) const
+Inode::ReadCached(off_t pos, void* buffer, size_t length) const
 {
 	if (pos < 0 || pos > fSize || (off_t)length > fSize - pos)
 		return B_BAD_DATA;
 
-	uint8* buffer = (uint8*)_buffer;
+	iovec vec = { buffer, length };
+	VecPosition target = { &vec, 1, 0, 0 };
+	return _Read(pos, length, target);
+}
+
+
+/*!	Reads \a length bytes at \a pos, which must be inside the file, and moves
+	\a target behind them.
+*/
+status_t
+Inode::_Read(off_t pos, size_t length, VecPosition& target) const
+{
+	// shortcut: one device read per chunk, even if chunks follow each other
+	// on disk; merge them when images with small chunks turn out to be slow
 	while (length > 0) {
 		Extent extent;
 		status_t status = _Map(pos, extent);
@@ -278,16 +251,74 @@ Inode::ReadCached(off_t pos, void* _buffer, size_t length) const
 		size_t bytes = length;
 		if ((off_t)bytes > extent.length)
 			bytes = extent.length;
-		if (extent.offset < 0)
-			memset(buffer, 0, bytes);
-		else
-			status = fVolume->ReadCached(extent.offset, buffer, bytes);
+		pos += bytes;
+		length -= bytes;
+
+		if (extent.type == EXTENT_FRAGMENT) {
+			const Inode* packed = fVolume->PackedInode();
+			if (packed == NULL || fIsPacked
+				|| extent.offset > (uint64)packed->Size()
+				|| bytes > (uint64)packed->Size() - extent.offset)
+				return B_BAD_DATA;
+			status = packed->_Read(extent.offset, bytes, target);
+			if (status != B_OK)
+				return status;
+			continue;
+		}
+
+		DecodedExtent* decoded = NULL;
+		if (extent.type == EXTENT_DIRECT) {
+			file_io_vec fileVec;
+			fileVec.offset = extent.offset;
+			fileVec.length = bytes;
+			uint32 index = target.index;
+			size_t offset = target.offset;
+			size_t transferred = bytes;
+			status = read_file_io_vec_pages(fVolume->Device(), &fileVec, 1,
+				target.vecs, target.count, &index, &offset, &transferred);
+			if (status == B_OK && transferred != bytes)
+				status = B_IO_ERROR;
+		} else if (extent.type == EXTENT_COMPRESSED)
+			status = fVolume->Extents()->Get(extent.compressed, &decoded);
 		if (status != B_OK)
 			return status;
 
-		buffer += bytes;
-		pos += bytes;
-		length -= bytes;
+		// read_file_io_vec_pages() does not always move the position in the
+		// vecs, so do that here
+		while (bytes > 0 && status == B_OK) {
+			if (target.index >= target.count) {
+				status = B_BAD_VALUE;
+				break;
+			}
+			const iovec& vec = target.vecs[target.index];
+			size_t vecBytes = min_c(bytes, vec.iov_len - target.offset);
+			uint8* buffer = (uint8*)vec.iov_base + target.offset;
+			if (extent.type == EXTENT_CACHED) {
+				status = fVolume->ReadCached(extent.offset, buffer, vecBytes);
+			} else if (extent.type == EXTENT_HOLE) {
+				if (IS_USER_ADDRESS(buffer))
+					status = user_memset(buffer, 0, vecBytes);
+				else
+					memset(buffer, 0, vecBytes);
+			} else if (extent.type == EXTENT_COMPRESSED) {
+				const uint8* source = decoded->data + extent.offset;
+				if (IS_USER_ADDRESS(buffer))
+					status = user_memcpy(buffer, source, vecBytes);
+				else
+					memcpy(buffer, source, vecBytes);
+			}
+			extent.offset += vecBytes;
+			bytes -= vecBytes;
+			target.offset += vecBytes;
+			if (target.offset == vec.iov_len) {
+				target.index++;
+				target.offset = 0;
+			}
+		}
+		if (decoded != NULL)
+			fVolume->Extents()->Put(decoded);
+		if (status != B_OK)
+			return status;
 	}
 	return B_OK;
 }
@@ -299,12 +330,30 @@ Inode::ReadCached(off_t pos, void* _buffer, size_t length) const
 status_t
 Inode::_Map(off_t pos, Extent& extent) const
 {
+	if (fCompressedMap != NULL) {
+		status_t status = fCompressedMap->Find(pos, extent.compressed);
+		if (status != B_OK)
+			return status;
+		off_t skip = pos - extent.compressed.start;
+		extent.length = extent.compressed.length - skip;
+		if (extent.compressed.isFragment) {
+			extent.type = EXTENT_FRAGMENT;
+			extent.offset = extent.compressed.offset + skip;
+		} else {
+			extent.type = EXTENT_COMPRESSED;
+			extent.offset = skip;
+		}
+		return B_OK;
+	}
+
 	const uint32 blockBits = fVolume->BlockBits();
 	uint32 startBlock = fData;
 	off_t startOffset = pos;
 		// of pos in the run of blocks that begins at startBlock
 
-	extent.isInline = false;
+	// Directories and links are metadata. Fragments can start anywhere, and the
+	// device needs aligned positions for direct reads.
+	extent.type = IsFile() && !fIsPacked ? EXTENT_DIRECT : EXTENT_CACHED;
 	extent.length = fSize - pos;
 
 	if (EROFS_FORMAT_LAYOUT(fFormat) == EROFS_LAYOUT_CHUNK_BASED) {
@@ -341,7 +390,7 @@ Inode::_Map(off_t pos, Extent& extent) const
 			// and must not reach into the next block there
 			if ((fBodyEnd & (blockSize - 1)) + (fSize - tail) > blockSize)
 				return B_BAD_DATA;
-			extent.isInline = true;
+			extent.type = EXTENT_CACHED;
 			extent.offset = fBodyEnd + (pos - tail);
 			return B_OK;
 		}
@@ -349,7 +398,7 @@ Inode::_Map(off_t pos, Extent& extent) const
 	}
 
 	if (startBlock == EROFS_NULL_BLOCK) {
-		extent.offset = -1;
+		extent.type = EXTENT_HOLE;
 		return B_OK;
 	}
 
