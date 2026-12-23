@@ -52,7 +52,7 @@ if $(HAIKU_BUILD_TYPE) = regular {
 	if [ FIsBuildFeatureEnabled libraw25 ] {
 		# haiku_datatranslators needs it, and HaikuPorts does not have it:
 		# without it here, installed systems could not update
-		packages += <download>libraw25-0.22.3-1-x86_64.hpkg ;
+		packages += <download>libraw25-0.22.3-2-x86_64.hpkg ;
 	}
 }
 

@@ -132,6 +132,7 @@ jobs:
               ../configure --cross-tools-prefix "$CROSS" --distro-compatibility default
               jam -q -j"$(nproc)" "<build>package"
               ../build/scripts/build_libraw_package . "$CROSS" /tmp/libraw
+              rm -f download/libraw25*
               cp /tmp/libraw/packages/*.hpkg download/
               mkdir -p ../libraw25 && cp /tmp/libraw/packages/*.hpkg ../libraw25/
               cd download
@@ -184,7 +185,7 @@ jobs:
                 jam -q -j"$(nproc)" haiku_loader.efi
                 # what installed systems update from: the translators package
                 # and the LibRaw it requires must both be in it
-                jam -q -j"$(nproc)" build "<repository>Renku"
+                jam -q -j"$(nproc)" "${JAM_TARGET}" build "<repository>Renku"
                 REPO=objects/haiku/x86_64/packaging/repositories/Renku
                 ls -l "${REPO}/packages"
                 export LD_LIBRARY_PATH="$PWD/objects/linux/lib"

@@ -24,7 +24,7 @@
 set -euo pipefail
 
 VERSION=0.22.3
-REVISION=1
+REVISION=2
 ABI=25
 COMMIT=cf02d66eb5c19d4e46df7aee0582e47a4918509a	# tag 0.22.3
 
@@ -167,7 +167,7 @@ write_info()
 		summary "$3"
 		description "$description"
 		packager "RenkuOS <https://github.com/RenkuOS/Source>"
-		vendor "RenkuOS"
+		vendor "Haiku Project"
 		copyrights { "2008-2026 LibRaw LLC" }
 		licenses { "GNU LGPL v2.1" "CDDL v1" }
 		urls { "https://www.libraw.org/" }

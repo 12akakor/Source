@@ -8,6 +8,18 @@ pass() { echo "OK $*"; }
 bad() { echo "FAIL $*"; fail=1; }
 samples="canon.cr3 nikon.nef sony.arw iphone.dng leica-mono.dng canon-r6.cr3 sony-a7m4.arw"
 
+# refused: no image, and the exit status translate has for an error (-1),
+# not that of a crash
+refused() {
+	rm -f /tmp/cut.png
+	translate "$1" /tmp/cut.png PNG > /dev/null 2>&1
+	rc=$?
+	[ ! -s /tmp/cut.png ] && [ $rc = 255 ] && pass "$2" \
+		|| bad "$2 (exit status $rc)"
+}
+
+[ -x buffer_io_test ] && { ./buffer_io_test && pass "buffer_io_test" \
+	|| bad "buffer_io_test"; }
 ./stream_buffer_test && pass "stream_buffer_test" || bad "stream_buffer_test"
 
 translate --list 2>/dev/null | grep -qi "raw" \
@@ -25,12 +37,18 @@ for f in $samples; do
 		|| bad "translate $f to PNG"
 	rm -f /tmp/$f.png
 	head -c 3000000 $f > /tmp/cut-$f
-	rm -f /tmp/cut.png
-	translate /tmp/cut-$f /tmp/cut.png PNG > /dev/null 2>&1
-	[ ! -s /tmp/cut.png ] && pass "the first 3 MB of $f are refused" \
-		|| bad "the first 3 MB of $f are refused"
+	refused /tmp/cut-$f "the first 3 MB of $f are refused"
 	rm -f /tmp/cut-$f /tmp/cut.png
 done
+
+# one wrong byte in the header: Identify reads behind the end of the file
+cp sony-a7m4.arw /tmp/cut-byte
+printf '\200' | dd of=/tmp/cut-byte bs=1 seek=206 conv=notrunc 2> /dev/null
+translate /tmp/cut-byte /tmp/cut.png PNG > /dev/null 2>&1
+rc=$?	# LibRaw 0.22.3 opens it, 0.20.2 refuses it
+[ $rc = 0 ] || [ $rc = 255 ] && pass "sony-a7m4.arw with a wrong byte: no crash" \
+	|| bad "sony-a7m4.arw with a wrong byte: exit status $rc"
+rm -f /tmp/cut-byte /tmp/cut.png
 
 # types by content (no extension)
 type_is() {

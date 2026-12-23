@@ -618,12 +618,12 @@ if $(architecture) = x86_64 && $(HAIKU_NO_DOWNLOADS) != 1
 	# build/scripts/build_libraw_package. The HaikuImage definition adds the
 	# first one to the image, and repositories/Renku to the package repository.
 	local url = https://github.com/RenkuOS/Source/releases/download/firmware-mirror ;
-	local base = libraw25-0.22.3-1-x86_64.hpkg ;
-	local devel = libraw25_devel-0.22.3-1-x86_64.hpkg ;
+	local base = libraw25-0.22.3-2-x86_64.hpkg ;
+	local devel = libraw25_devel-0.22.3-2-x86_64.hpkg ;
 	local baseFile = [ DownloadFile $(base) : $(url)/$(base) :
-		: 07e29c5b8a15f2790d7aecc326e5a3f881f7a743341a2513da72871adb7ce7bf ] ;
+		: d6089a3eea62f3dd6b9de1d47ac1e8d7e6a8e44d948be2d17e1fc67e3b0e8be0 ] ;
 	local develFile = [ DownloadFile $(devel) : $(url)/$(devel) :
-		: 1ec2ad13ca1f13d8d2588192b3b62c0b5c47b66a013d885e3e980f06551e812a ] ;
+		: 3ae4739b637c763fab053e960949a9a5fa15d02dcb9c243954573775029266e9 ] ;
 
 	local directory = [ FDirName $(HAIKU_OPTIONAL_BUILD_PACKAGES_DIR)
 		$(base:B) ] ;

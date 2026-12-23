@@ -55,7 +55,7 @@ if $(HAIKU_BUILD_TYPE) = regular {
 	if [ FIsBuildFeatureEnabled libraw25 ] {
 		# haiku_datatranslators needs it, and HaikuPorts does not have it
 		AddPackageFilesToHaikuImage system packages
-			: <download>libraw25-0.22.3-1-x86_64.hpkg ;
+			: <download>libraw25-0.22.3-2-x86_64.hpkg ;
 	}
 }
 
@@ -68,7 +68,7 @@ AddFilesToHaikuImage home config settings kernel drivers
 local rawFiles = test-raw.sh canon.cr3 nikon.nef sony.arw iphone.dng leica-mono.dng canon-r6.cr3 sony-a7m4.arw ;
 SEARCH on <raw-test>$(rawFiles) = [ FDirName $(HAIKU_TOP) .github x270 raw ] ;
 AddFilesToHaikuImage home tests raw : <raw-test>$(rawFiles)
-	raw_translator_test stream_buffer_test ;
+	raw_translator_test stream_buffer_test buffer_io_test ;
 
 # import what is shared by all images
 include [ FDirName $(HAIKU_BUILD_RULES_DIR) images definitions common-tail ] ;
