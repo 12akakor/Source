@@ -52,6 +52,11 @@ if $(HAIKU_BUILD_TYPE) = regular {
 		: realtek_rtw88_wifi_firmwares.hpkg : nameFromMetaInfo ;
 	AddPackageFilesToHaikuImage system packages
 		: intel_sof_baytrail_firmware.hpkg : nameFromMetaInfo ;
+	if [ FIsBuildFeatureEnabled libraw25 ] {
+		# haiku_datatranslators needs it, and HaikuPorts does not have it
+		AddPackageFilesToHaikuImage system packages
+			: <download>libraw25-0.22.3-2-x86_64.hpkg ;
+	}
 }
 
 # import what is shared by all images
