@@ -3,6 +3,7 @@
 SubDir HAIKU_TOP src add-ons translators epub ;
 
 SubDirHdrs [ FDirName $(SUBDIR) $(DOTDOT) shared ] ;
+UsePrivateHeaders support ;
 
 AddResources EPUBTranslator : EPUBTranslator.rdef ;
 
@@ -11,13 +12,14 @@ for architectureObject in [ MultiArchSubDirSetup ] {
 	on $(architectureObject) {
 		UseBuildFeatureHeaders zlib ;
 
-		Includes [ FGristFiles EPUBCore.cpp ConfigView.cpp ]
+		Includes [ FGristFiles EPUBCore.cpp EPUBWriter.cpp ConfigView.cpp ]
 			: [ BuildFeatureAttribute zlib : headers ] ;
 
 		Translator [ MultiArchDefaultGristFiles EPUBTranslator ] :
 			EPUBMain.cpp
 			EPUBTranslator.cpp
 			EPUBCore.cpp
+			EPUBWriter.cpp
 			ConfigView.cpp
 			: be translation [ MultiArchDefaultGristFiles libtranslatorsutils.a ]
 				[ BuildFeatureAttribute zlib : library ]
