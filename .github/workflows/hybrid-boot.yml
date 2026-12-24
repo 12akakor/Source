@@ -150,6 +150,10 @@ jobs:
                   "/tools/cross-tools-${SECONDARY}/bin/${SECONDARY_TRIPLE}-"
               fi
               ../configure "$@" --distro-compatibility default
+              if [ "${ARCH}" = "x86_64" ]; then
+                jam -q -j"$(nproc)" "<build>package_repo"
+                (cd /src && .github/scripts/prepare-haikuports-security-repo.sh)
+              fi
               jam -q -j"$(nproc)" "${JAM_TARGET}"
               if [ "${ARCH}" = x86_64 ]; then
                 # the native 64-bit EFI loader, for firmware that only runs 64-bit images
