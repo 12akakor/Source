@@ -468,6 +468,13 @@ jobs:
 
           grep -aE '^(OK|FAIL) |^  |TESTS PASSED|TESTS FAILED|runtime_loader' \
             serial-pdf.log | tee pdf-result.txt
+          # what the printer made, read by Poppler
+          sudo apt-get install -y -qq poppler-utils >/dev/null
+          tr -d '\r' < serial-pdf.log | grep -aE '^B64 [0-9]{5} ' | sort -u \
+            | cut -d' ' -f3 | base64 -d > screens/print.pdf || true
+          { pdffonts screens/print.pdf; pdftotext -layout screens/print.pdf -; } \
+            2>&1 | tee -a pdf-result.txt || true
+          pdftoppm -r 100 -png screens/print.pdf screens/print || true
           { echo "### PDF translator test"; echo '```'
             cat pdf-result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           grep -qa 'ALL TESTS PASSED' serial-pdf.log

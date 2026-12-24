@@ -63,7 +63,8 @@ AddFilesToHaikuImage home config settings kernel drivers
 if [ FIsBuildFeatureEnabled pdfium ] {
 	local pdfFiles = test-pdf.sh form.pdf fonts.pdf laughs9.pdf selfkid.pdf shade.pdf ;
 	SEARCH on <pdf-test>$(pdfFiles) = [ FDirName $(HAIKU_TOP) .github x270 pdf ] ;
-	AddFilesToHaikuImage home tests pdf : <pdf-test>$(pdfFiles) pdf_translator_test ;
+	AddFilesToHaikuImage home tests pdf : <pdf-test>$(pdfFiles) pdf_translator_test
+		save_as_pdf_test ;
 }
 
 # import what is shared by all images
