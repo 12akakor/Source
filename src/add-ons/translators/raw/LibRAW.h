@@ -1,5 +1,6 @@
 /*
  * Copyright 2021, Jérôme Duval, jerome.duval@gmail.com.
+ * Modifications Copyright 2026 Akakor.
  * Distributed under the terms of the MIT License.
  */
 #ifndef LIBRAW_H

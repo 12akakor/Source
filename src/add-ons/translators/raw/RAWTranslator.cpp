@@ -1,5 +1,6 @@
 /*
  * Copyright 2007-2008, Axel Dörfler, axeld@pinc-software.de.
+ * Modifications Copyright 2026 Akakor.
  * Distributed under the terms of the MIT License.
  */
 
@@ -122,16 +123,16 @@ status_t
 RAWTranslator::DerivedIdentify(BPositionIO *stream,
 	const translation_format *format, BMessage *settings,
 	translator_info *info, uint32 outType)
-{
+try {
 	if (!outType)
 		outType = B_TRANSLATOR_BITMAP;
 	if (outType != B_TRANSLATOR_BITMAP)
 		return B_NO_TRANSLATOR;
 
-	BBufferIO io(stream, 128 * 1024, false);
 #ifdef USES_LIBRAW
-	LibRAW raw(io);
+	LibRAW raw(*stream);
 #else
+	BBufferIO io(stream, 128 * 1024, false);
 	DCRaw raw(io);
 #endif
 	status_t status;
@@ -176,6 +177,9 @@ RAWTranslator::DerivedIdentify(BPositionIO *stream,
 	strcpy(info->MIME, "image/x-vnd.photo-raw");
 
 	return B_OK;
+} catch (...) {
+	// also from the constructors of the decoder
+	return B_NO_MEMORY;
 }
 
 
@@ -198,16 +202,16 @@ status_t
 RAWTranslator::DerivedTranslate(BPositionIO* stream,
 	const translator_info* info, BMessage* settings,
 	uint32 outType, BPositionIO* target, int32 baseType)
-{
+try {
 	if (!outType)
 		outType = B_TRANSLATOR_BITMAP;
 	if (outType != B_TRANSLATOR_BITMAP || baseType != 0)
 		return B_NO_TRANSLATOR;
 
-	BBufferIO io(stream, 1024 * 1024, false);
 #ifdef USES_LIBRAW
-	LibRAW raw(io);
+	LibRAW raw(*stream);
 #else
+	BBufferIO io(stream, 1024 * 1024, false);
 	DCRaw raw(io);
 #endif
 
@@ -254,13 +258,15 @@ RAWTranslator::DerivedTranslate(BPositionIO* stream,
 			status = raw.ReadImageAt(imageIndex, buffer, bufferSize);
 	} catch (status_t error) {
 		status = error;
+	} catch (...) {
+		status = B_NO_MEMORY;
 	}
-
-	if (status < B_OK)
-		return B_NO_TRANSLATOR;
 
 	FreeAllocation _(buffer);
 		// frees the buffer on destruction
+
+	if (status < B_OK)
+		return B_NO_TRANSLATOR;
 
 	image_meta_info meta;
 	raw.GetMetaInfo(meta);
@@ -303,7 +309,7 @@ RAWTranslator::DerivedTranslate(BPositionIO* stream,
 			header.null = 0;
 			memcpy(exifBuffer, &header, sizeof(header));
 
-			if (io.ReadAt(exifOffset, exifBuffer + 16, exifLength)
+			if (stream->ReadAt(exifOffset, exifBuffer + 16, exifLength)
 					== (ssize_t)exifLength)
 				settings->AddData("exif", B_RAW_TYPE, exifBuffer, exifLength + 16);
 
@@ -311,22 +317,13 @@ RAWTranslator::DerivedTranslate(BPositionIO* stream,
 		}
 	}
 
-#ifdef USES_LIBRAW
-	uint32 dataSize = data.output_width * 3 * data.output_height;
-#else
 	uint32 dataSize = data.output_width * 4 * data.output_height;
-#endif
 
 	TranslatorBitmap header;
 	header.magic = B_TRANSLATOR_BITMAP;
 	header.bounds.Set(0, 0, data.output_width - 1, data.output_height - 1);
-#ifdef USES_LIBRAW
-	header.rowBytes = data.output_width * 3;
-	header.colors = B_RGB24_BIG;
-#else
 	header.rowBytes = data.output_width * 4;
 	header.colors = B_RGB32;
-#endif
 	header.dataSize = dataSize;
 
 	// write out Be's Bitmap header
@@ -350,12 +347,15 @@ RAWTranslator::DerivedTranslate(BPositionIO* stream,
 		return B_IO_ERROR;
 
 	return B_OK;
+} catch (...) {
+	return B_NO_MEMORY;
 }
 
 
 BView *
 RAWTranslator::NewConfigView(TranslatorSettings *settings)
 {
+	settings->Release();
 	return new ConfigView();
 }
 
