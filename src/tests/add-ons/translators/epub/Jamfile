@@ -6,12 +6,13 @@ local translatorDir = [ FDirName $(HAIKU_TOP) src add-ons translators epub ] ;
 SubDirHdrs $(translatorDir) ;
 
 UseBuildFeatureHeaders zlib ;
-Includes [ FGristFiles EPUBCore.cpp core_test.cpp ]
+Includes [ FGristFiles EPUBCore.cpp EPUBWriter.cpp core_test.cpp ]
 	: [ BuildFeatureAttribute zlib : headers ] ;
 
 SimpleTest epub_core_test :
 	core_test.cpp
 	EPUBCore.cpp
+	EPUBWriter.cpp
 	: [ BuildFeatureAttribute zlib : library ] [ TargetLibstdc++ ]
 		[ TargetLibsupc++ ]
 ;
@@ -21,4 +22,4 @@ SimpleTest epub_translator_test :
 	: be translation [ TargetLibsupc++ ]
 ;
 
-SEARCH on [ FGristFiles EPUBCore.cpp ] = $(translatorDir) ;
+SEARCH on [ FGristFiles EPUBCore.cpp EPUBWriter.cpp ] = $(translatorDir) ;
