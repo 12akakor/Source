@@ -49,6 +49,7 @@
 #include <TextControl.h>
 #include <TextView.h>
 #include <TranslationUtils.h>
+#include <TranslatorFormats.h>
 #include <TranslatorRoster.h>
 #include <UnicodeChar.h>
 #include <UTF8.h>
