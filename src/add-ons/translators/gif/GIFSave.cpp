@@ -49,9 +49,6 @@ GIFSave::GIFSave(BBitmap* bitmap, BPositionIO* output,
 	TranslatorSettings* settings)
 {
 	fSettings = settings;
-	palette = NULL;
-		// deleted by the destructor, also after an error
-	red_error = green_error = blue_error = NULL;
 	color_space colorSpace = bitmap->ColorSpace();
 	if (colorSpace != B_RGB32 && colorSpace != B_RGBA32
 		&& colorSpace != B_RGB32_BIG && colorSpace != B_RGBA32_BIG) {
@@ -77,6 +74,7 @@ GIFSave::GIFSave(BBitmap* bitmap, BPositionIO* output,
 	}
 
 	if (!palette->IsValid()) {
+		delete palette;
 		fatalerror = true;
 		return;
 	}
@@ -94,6 +92,7 @@ GIFSave::GIFSave(BBitmap* bitmap, BPositionIO* output,
 
 		red_error = new(std::nothrow) int32[width + 2];
 		if (red_error == NULL) {
+			delete palette;
 			fatalerror = true;
 			return;
 		}
@@ -102,6 +101,7 @@ GIFSave::GIFSave(BBitmap* bitmap, BPositionIO* output,
 
 		green_error = new(std::nothrow) int32[width + 2];
 		if (green_error == NULL) {
+			delete palette;
 			delete[] &red_error[-1];
 			fatalerror = true;
 			return;
@@ -111,6 +111,7 @@ GIFSave::GIFSave(BBitmap* bitmap, BPositionIO* output,
 
 		blue_error = new(std::nothrow) int32[width + 2];
 		if (blue_error == NULL) {
+			delete palette;
 			delete[] &red_error[-1];
 			delete[] &green_error[-1];
 			fatalerror = true;
@@ -184,11 +185,10 @@ GIFSave::GIFSave(BBitmap* bitmap, BPositionIO* output,
 	this->bitmap = bitmap;
 
 	if (WriteGIFHeader() != B_OK) {
-		if (red_error != NULL) {
-			delete[] &red_error[-1];
-			delete[] &green_error[-1];
-			delete[] &blue_error[-1];
-		}
+		delete palette;
+		delete[] &red_error[-1];
+		delete[] &green_error[-1];
+		delete[] &blue_error[-1];
 		fatalerror = true;
 		return;
 	}
@@ -198,11 +198,10 @@ GIFSave::GIFSave(BBitmap* bitmap, BPositionIO* output,
 
 	hash = new(std::nothrow) SFHash(1 << 16);
 	if (hash == NULL) {
-		if (red_error != NULL) {
-			delete[] &red_error[-1];
-			delete[] &green_error[-1];
-			delete[] &blue_error[-1];
-		}
+		delete palette;
+		delete[] &red_error[-1];
+		delete[] &green_error[-1];
+		delete[] &blue_error[-1];
 		fatalerror = true;
 		return;
 	}
@@ -235,6 +234,7 @@ GIFSave::GIFSave(BBitmap* bitmap, BPositionIO* output,
 GIFSave::~GIFSave()
 {
 	delete palette;
+	fSettings->Release();
 }
 
 
