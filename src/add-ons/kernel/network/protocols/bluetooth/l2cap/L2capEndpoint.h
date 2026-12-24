@@ -43,7 +43,9 @@ public:
 
 			ssize_t		ReadData(size_t numBytes, uint32 flags, net_buffer** _buffer);
 			status_t	SendData(net_buffer* buffer);
-			status_t	ReceiveData(net_buffer* buffer);
+			status_t	ReceiveData(net_buffer* buffer,
+							HciConnection* connection = NULL);
+			bool		IsOnConnection(HciConnection* connection);
 			ssize_t		Sendable();
 			ssize_t		Receivable();
 
@@ -131,6 +133,10 @@ private:
 	bigtime_t		fSecurityDeadline;
 	bigtime_t		fSecurityAskAt;
 		// when to ask for the security, if nobody did by then
+	bool			fSecuring;
+		// connect() waits for the link to be secured, still CLOSED
+	bool			fSecuringAborted;
+		// the socket was closed or shut down meanwhile
 	uint8			fPendingIdent;
 		// of the connection request answered "pending"
 		// the other side answered "pending": the ERTX timer runs
