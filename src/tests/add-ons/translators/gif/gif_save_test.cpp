@@ -98,6 +98,7 @@ main()
 	settings->SetGetBool(GIF_SETTING_USE_DITHERING, &dithering);
 	check(!save(B_RGB32, &full, settings),
 		"a full disk gives an error with dithering, too");
+	check(save(B_RGB32, &output, settings), "a bitmap is saved with dithering");
 
 	settings->Release();
 	return sFailures == 0 ? 0 : 1;
