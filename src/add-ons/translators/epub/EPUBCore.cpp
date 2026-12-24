@@ -22,7 +22,6 @@ namespace EPUBCore {
 namespace {
 
 const size_t kMaxFileSize = 16 * 1024 * 1024;
-const size_t kMaxTextSize = 64 * 1024 * 1024;
 const size_t kMaxRuns = 65536;
 // All content documents together, so that a spine that names one document many
 // times ends.
@@ -205,7 +204,9 @@ AppendCodePoint(std::string& text, uint32_t c)
 }
 
 
-// The length of the valid UTF-8 character at the position, or 0.
+}	// namespace
+
+
 size_t
 CharacterLength(const std::string& text, size_t position)
 {
@@ -225,6 +226,9 @@ CharacterLength(const std::string& text, size_t position)
 		return 0;
 	return length;
 }
+
+
+namespace {
 
 
 // EPUB allows UTF-8 and UTF-16. Any byte that is not valid UTF-8 is taken as
