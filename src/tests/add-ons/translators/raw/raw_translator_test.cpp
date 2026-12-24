@@ -206,6 +206,15 @@ test_file(BPositionIO& file, const char* name)
 	} else
 		check(false, name, "decoded in half size");
 
+	BMessage dataOnly;
+	dataOnly.AddBool(B_TRANSLATOR_EXT_DATA_ONLY, true);
+	BMallocIO data;
+	status = roster->Translate(&file, &info, &dataOnly, &data,
+		B_TRANSLATOR_BITMAP);
+	check(status == B_OK && data.BufferLength() == (size_t)bitmap->BitsLength()
+			&& memcmp(data.Buffer(), bitmap->Bits(), data.BufferLength()) == 0,
+		name, "the data alone is that of the image");
+
 	return bitmap;
 }
 
