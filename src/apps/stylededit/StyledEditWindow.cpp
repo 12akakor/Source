@@ -1625,12 +1625,13 @@ StyledEditWindow::_LoadFile(entry_ref* ref, const char* forceEncoding)
 		editable = editable && !volume.IsReadOnly();
 
 		// Saving writes text. If a translator made that from another format,
-		// such as RTF, it would replace the original.
+		// such as RTF, it would replace the original. The type code does not
+		// tell: the RTF translator reports B_TRANSLATOR_TEXT for its files.
 		translator_info info;
 		fIsConverted = BTranslatorRoster::Default()->Identify(&file, NULL,
 				&info, 0, NULL, B_STYLED_TEXT_FORMAT) == B_OK
-			&& info.type != B_TRANSLATOR_TEXT
-			&& info.type != B_STYLED_TEXT_FORMAT;
+			&& strcmp(info.MIME, "text/plain") != 0
+			&& strcmp(info.MIME, "text/x-vnd.Be-stxt") != 0;
 		_SetReadOnly(!editable || fIsConverted);
 	}
 
