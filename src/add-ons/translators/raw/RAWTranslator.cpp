@@ -216,14 +216,12 @@ try {
 #endif
 
 	bool headerOnly = false;
-	bool dataOnly = false;
 
 	progress_data progressData;
 	BMessenger monitor;
 
 	if (settings != NULL) {
 		settings->FindBool(B_TRANSLATOR_EXT_HEADER_ONLY, &headerOnly);
-		settings->FindBool(B_TRANSLATOR_EXT_DATA_ONLY, &dataOnly);
 
 		bool half;
 		if (settings->FindBool("raw:half_size", &half) == B_OK && half)
@@ -331,15 +329,12 @@ try {
 	// write out Be's Bitmap header
 	swap_data(B_UINT32_TYPE, &header, sizeof(TranslatorBitmap),
 		B_SWAP_HOST_TO_BENDIAN);
-	ssize_t bytesWritten;
-	if (!dataOnly) {
-		bytesWritten = target->Write(&header, sizeof(TranslatorBitmap));
-		if (bytesWritten < B_OK)
-			return bytesWritten;
+	ssize_t bytesWritten = target->Write(&header, sizeof(TranslatorBitmap));
+	if (bytesWritten < B_OK)
+		return bytesWritten;
 
-		if ((size_t)bytesWritten != sizeof(TranslatorBitmap))
-			return B_IO_ERROR;
-	}
+	if ((size_t)bytesWritten != sizeof(TranslatorBitmap))
+		return B_IO_ERROR;
 
 	if (headerOnly)
 		return B_OK;
