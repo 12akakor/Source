@@ -373,7 +373,7 @@ main(int argc, char** argv)
 	}
 
 	printf("case converted: \"Save\" on a document made from an RTF file\n");
-	const char* kRTF = "{\\rtf1\\ansi RICH}";
+	const char* kRTF = "{\\rtf1\\ansi {\\b RICH}}";
 	BString richPath = cat(dir, "/rich.rtf");
 	make_file(richPath, kRTF);
 	BMessenger rich = open_document(application, richPath, "rich.rtf");
