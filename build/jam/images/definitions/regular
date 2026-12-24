@@ -148,6 +148,7 @@ rule HaikuImageGetPrivateSystemLibs
 	return [ MultiArchDefaultGristFiles [ FFilterByBuildFeatures
 		libalm.so
 		libpackage-add-on-libsolv.so
+		libpdfium.so@pdfium
 		libroot-addon-icu.so
 	] ] ;
 }
