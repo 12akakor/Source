@@ -166,11 +166,12 @@ find_route(net_domain* _domain, const sockaddr* address)
 		net_route_private* route = iterator.Next();
 
 		if (route->mask) {
-			sockaddr maskedAddress;
+			// Large enough for any family: IPv6 writes a sockaddr_in6.
+			sockaddr_storage maskedAddress;
 			domain->address_module->mask_address(address, route->mask,
-				&maskedAddress);
-			if (!domain->address_module->equal_addresses(&maskedAddress,
-					route->destination))
+				(sockaddr*)&maskedAddress);
+			if (!domain->address_module->equal_addresses(
+					(sockaddr*)&maskedAddress, route->destination))
 				continue;
 		} else if (!domain->address_module->equal_addresses(address,
 				route->destination))
@@ -512,8 +513,15 @@ add_route(struct net_domain* _domain, const struct net_route* newRoute)
 	while ((before = iterator.Next()) != NULL) {
 		// if the before mask is less specific than the one of the route,
 		// we can insert it before that route.
-		if (domain->address_module->first_mask_bit(before->mask)
-				> domain->address_module->first_mask_bit(route->mask))
+		int32 beforeBit = domain->address_module->first_mask_bit(before->mask);
+		int32 routeBit = domain->address_module->first_mask_bit(route->mask);
+		if (beforeBit > routeBit)
+			break;
+
+		// A full mask (/32, or /128 as for ::1) is as specific as a host route,
+		// but only the latter delivers to the local host.
+		if (beforeBit == routeBit && (route->flags & RTF_HOST) != 0
+			&& (before->flags & RTF_HOST) == 0)
 			break;
 
 		if ((route->flags & RTF_DEFAULT) != 0

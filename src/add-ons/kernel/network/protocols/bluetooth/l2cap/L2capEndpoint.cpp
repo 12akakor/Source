@@ -75,6 +75,8 @@ L2capEndpoint::L2capEndpoint(net_socket* socket)
 	fConfigPending = false;
 	fSecurityDeadline = 0;
 	fSecurityAskAt = 0;
+	fSecuring = false;
+	fSecuringAborted = false;
 	fPendingIdent = L2CAP_NULL_IDENT;
 
 	gStackModule->init_fifo(&fReceiveQueue, "l2cap recv", L2CAP_MTU_MAXIMUM);
@@ -138,7 +140,11 @@ L2capEndpoint::Shutdown()
 	MutexLocker locker(fLock);
 
 	if (fState == CLOSED) {
-		// Nothing to do.
+		// Nothing to do, unless a connect() still waits for its link.
+		if (fSecuring) {
+			fSecuringAborted = true;
+			fCommandWait.NotifyAll();
+		}
 		return B_OK;
 	}
 	if (fState == LISTEN) {
@@ -239,7 +245,7 @@ L2capEndpoint::Bind(const struct sockaddr* _address)
 	CALLED();
 	MutexLocker _(fLock);
 
-	if (fState != CLOSED)
+	if (fState != CLOSED || fSecuring)
 		return EISCONN;
 
 	status_t status = gL2capEndpointManager.Bind(this, *address);
@@ -325,7 +331,7 @@ L2capEndpoint::Connect(const struct sockaddr* _address)
 		return EINVAL;
 	if (fState == OPEN)
 		return EISCONN;
-	if (fState != CLOSED)
+	if (fState != CLOSED || fSecuring)
 		return EALREADY;
 
 	// Set up route.
@@ -359,12 +365,18 @@ L2capEndpoint::Connect(const struct sockaddr* _address)
 		ERROR("l2cap: connecting to PSM %d waits for the link to be "
 			"secured\n", address->l2cap_psm);
 		_StartSecurity();
+		// the lock is released while waiting: nobody else may connect or
+		// bind this socket, and closing it ends the wait
+		fSecuring = true;
+		fSecuringAborted = false;
 		while (true) {
-			link_security security = _LinkSecurity();
-			if (security == LINK_SECURE)
-				break;
 			status_t error = B_OK;
-			if (security == LINK_NOT_SECURE) {
+			link_security security = _LinkSecurity();
+			if (fSecuringAborted)
+				error = ECONNABORTED;
+			else if (security == LINK_SECURE)
+				break;
+			else if (security == LINK_NOT_SECURE) {
 				ERROR("l2cap: link not secured, channel to PSM %d refused\n",
 					address->l2cap_psm);
 				error = EACCES;
@@ -382,11 +394,13 @@ L2capEndpoint::Connect(const struct sockaddr* _address)
 			if (error != B_OK) {
 				// the channel is not to be: its identifier is free again,
 				// unless the link went away meanwhile and LinkLost() did it
+				fSecuring = false;
 				if (fChannelID != 0)
 					gL2capEndpointManager.UnbindFromChannel(this);
 				return error;
 			}
 		}
+		fSecuring = false;
 	}
 
 	uint8 ident = btCoreData->allocate_command_ident(fConnection, this);
@@ -533,10 +547,20 @@ L2capEndpoint::SendData(net_buffer* buffer)
 }
 
 
+/*!	On success the buffer belongs to the endpoint; on error, it is still the
+	caller's. With a \a connection, the data came on a channel: it is accepted
+	only on an open channel, and from the link the channel was opened on.
+*/
 status_t
-L2capEndpoint::ReceiveData(net_buffer* buffer)
+L2capEndpoint::ReceiveData(net_buffer* buffer, HciConnection* connection)
 {
 	CALLED();
+	if (connection != NULL) {
+		MutexLocker locker(fLock);
+		if (fState != OPEN || fConnection != connection)
+			return ENOTCONN;
+	}
+
 	// FIXME: Check address specified in net_buffer!
 	status_t status = gStackModule->fifo_enqueue_buffer(&fReceiveQueue, buffer);
 
@@ -700,7 +724,10 @@ L2capEndpoint::_SendQueued()
 		header->dcid = B_HOST_TO_LENDIAN_INT16(fDestinationChannelID);
 
 		buffer->type = fConnection->handle;
-		btDevices->PostACL(fConnection->ndevice->index, buffer);
+		// Hid is the device index, and is set even before the connection
+		// complete event gives the connection its ndevice
+		// PostACL() frees the buffer if it fails
+		btDevices->PostACL(fConnection->Hid, buffer);
 	}
 
 	if (noRoom)
@@ -730,6 +757,17 @@ L2capEndpoint::_DeviceHasRoom(size_t size)
 	// the HCI layer cuts it in packets of the device's size
 	int32 packets = (size + device->mtu - 1) / device->mtu;
 	return packets <= room;
+}
+
+
+/*!	Whether the channel was opened on \a connection: channel IDs are not per
+	link here, so a command from another link must not reach it.
+*/
+bool
+L2capEndpoint::IsOnConnection(HciConnection* connection)
+{
+	MutexLocker locker(fLock);
+	return fConnection != NULL && fConnection == connection;
 }
 
 

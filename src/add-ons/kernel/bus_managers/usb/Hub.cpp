@@ -16,14 +16,16 @@
 
 
 // The bounded per-port retry/power-cycle backoff below is enabled on x86,
-// 32- and 64-bit. It was written for the early-boot behaviour of old
-// 32-bit-only machines (the Sony VAIO P's Intel SCH companions and its
-// EC-powered internal devices); on x86_64 it stops a device that keeps
-// failing setup from being reset several times a second for as long as it
-// stays plugged in. Those are the only places it has been exercised; every
-// other architecture keeps servicing a failing port on every poll, exactly
-// as before. The compiler drops the guarded code entirely.
-#if defined(__i386__) || defined(__x86_64__)
+// 32- and 64-bit, and on 32-bit ARM. It was written for the early-boot
+// behaviour of old 32-bit-only machines (the Sony VAIO P's Intel SCH
+// companions and its EC-powered internal devices); on x86_64 it stops a
+// device that keeps failing setup from being reset several times a second
+// for as long as it stays plugged in, and so it does on ARM (the internal
+// camera of the Toshiba AC100). Those are the only places it has been
+// exercised; every other architecture keeps servicing a failing port on
+// every poll, exactly as before. The compiler drops the guarded code
+// entirely.
+#if defined(__i386__) || defined(__x86_64__) || defined(__arm__)
 static const bool kBoundedPortRetries = true;
 #else
 static const bool kBoundedPortRetries = false;
@@ -585,8 +587,12 @@ Hub::Explore(change_item **changeList)
 						hubPort = i + 1;
 					}
 
+					// The hub address and port above tell where the
+					// transaction translator of the device is. The port
+					// the device is attached to is passed on its own, as
+					// it is another one behind a full or low speed hub.
 					Device *newDevice = GetBusManager()->AllocateDevice(this,
-						hubAddress, hubPort, speed);
+						hubAddress, hubPort, i + 1, speed);
 
 					if (newDevice) {
 						newDevice->Changed(changeList, true);
