@@ -53,10 +53,13 @@ else
 fi
 sed 's/^/  /' /tmp/se.log
 printf '{\\rtf1\\ansi This is {\\b rich} text.\\par}' > /boot/home/Desktop/rich.rtf
+printf '{\\rtf1\\ansi This text has no style.\\par}' > /boot/home/Desktop/plain.rtf
 
 # what a double click does
 open $book
 sleep 8
+open /boot/home/Desktop/plain.rtf
+sleep 3
 check "open shows a book in StyledEdit" \
 	eval 'ps | grep -v grep | grep -q "StyledEdit.*"'
 

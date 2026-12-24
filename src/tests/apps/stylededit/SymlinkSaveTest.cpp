@@ -406,6 +406,33 @@ main(int argc, char** argv)
 		check(is_file_with(richPath, kRTF), "rich.rtf is still unchanged");
 	}
 
+	const char* kBare[][3] = {
+		{ "bare.rtf", "{\\rtf1\\ansi BARE}", "BARE" },
+		{ "bare2.rtf", "{\\rtf1\\ansi One\\par Two}\n", "One\nTwo" },
+		{ "bare3.rtf", "{\\rtf1\\ansi {\\i Three}}", "Three" }
+	};
+	for (int n = 0; n < 3; n++) {
+		printf("case RTF %s: %s\n", kBare[n][0],
+			n < 2 ? "without any style" : "with a style");
+		BString path = cat(dir, "/");
+		path << kBare[n][0];
+		make_file(path, kBare[n][1]);
+		BMessenger bare = open_document(application, path, kBare[n][0]);
+		check(bare.IsValid(), "StyledEdit opened the document");
+		if (!bare.IsValid())
+			continue;
+		BMessage saveAs(B_SAVE_REQUESTED);
+		saveAs.AddRef("directory", &dirRef);
+		BString name(kBare[n][0]);
+		name << ".txt";
+		saveAs.AddString("name", name);
+		bare.SendMessage(&saveAs);
+		path << ".txt";
+		for (int i = 0; i < 50 && !is_file_with(path, kBare[n][2]); i++)
+			snooze(100000);
+		check(is_file_with(path, kBare[n][2]), "it has the right text");
+	}
+
 	// A document that could not be saved makes StyledEdit ask before it
 	// quits; don't leave it behind then.
 	BMessenger(NULL, team).SendMessage(B_QUIT_REQUESTED);
