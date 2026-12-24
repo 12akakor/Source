@@ -61,11 +61,11 @@ AddFilesToHaikuImage home config settings kernel drivers
 
 # test: GIF, WebP and JPEG 2000 translators, see .github/x270/translators
 local translatorFiles = test-translators.sh photo.png photo.jp2 grey.jp2
-	photo.webp tiny.webp ;
+	photo.webp tiny.webp photo.avif grey.avif ;
 SEARCH on <tr-test>$(translatorFiles)
 	= [ FDirName $(HAIKU_TOP) .github x270 translators ] ;
 AddFilesToHaikuImage home tests translators : <tr-test>$(translatorFiles)
-	gif_save_test webp_translator_test jpeg2000_translator_test ;
+	gif_save_test webp_translator_test jpeg2000_translator_test avif_translator_test ;
 
 # import what is shared by all images
 include [ FDirName $(HAIKU_BUILD_RULES_DIR) images definitions common-tail ] ;
