@@ -43,6 +43,15 @@ translate /tmp/cut.pdf /tmp/cut.png PNG > /dev/null 2>&1
 ps | grep -v grep | grep -q -- "--pdf-" && bad "no helper left" \
 	|| pass "no helper left"
 
+# the "Save as PDF" printer, through the print_server
+./save_as_pdf_test print.pdf && pass "save_as_pdf_test" \
+	|| bad "save_as_pdf_test"
+ls -d "/boot/home/config/settings/printers/Save as PDF" > /dev/null \
+	&& pass "the image has the printer" || bad "the image has the printer"
+# for the workflow, which reads the text with another PDF program
+base64 -w 100 print.pdf | awk '{ printf "B64 %05d %s\n", NR, $0 }'
+echo "B64 END"
+
 # what a double click does: a file with only its name, no type
 rm -f /boot/home/Desktop/double-click.pdf
 cat fonts.pdf > /boot/home/Desktop/double-click.pdf
