@@ -228,11 +228,14 @@ test_dng(bool monochrome)
 		if (monochrome) {
 			check(right[2] > left[2] + 100, name, "dark left, bright right");
 			check(right[0] == right[1] && right[1] == right[2], name, "gray");
+			check(right[2] > 240, name, "automatic brightness");
 		} else {
 			check(left[0] > left[1] + 20 && left[1] > left[2] + 20, name,
 				"blue left");
 			check(right[2] > right[1] + 20 && right[1] > right[0] + 20, name,
 				"red right");
+			// automatic white balance would brighten the green
+			check(right[2] - right[1] > 90, name, "white balance of the camera");
 		}
 		delete bitmap;
 	}
