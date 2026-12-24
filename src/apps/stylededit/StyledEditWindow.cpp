@@ -49,7 +49,6 @@
 #include <TextControl.h>
 #include <TextView.h>
 #include <TranslationUtils.h>
-#include <TranslatorRoster.h>
 #include <UnicodeChar.h>
 #include <UTF8.h>
 #include <Volume.h>
@@ -150,7 +149,7 @@ StyledEditWindow::QuitRequested()
 	if (index == 1)
 		return true;	// "don't save": just close the window
 
-	if (fSaveMessage == NULL || fIsConverted) {
+	if (!fSaveMessage) {
 		SaveAs(new BMessage(SAVE_THEN_QUIT));
 		return false;
 	}
@@ -631,8 +630,7 @@ StyledEditWindow::MessageReceived(BMessage* message)
 			message->AddBool("readOnly", readOnly);
 			if (readOnly) {
 				BVolume volume(fNodeRef.device);
-				message->AddBool("canUnlock",
-					!volume.IsReadOnly() && !fIsConverted);
+				message->AddBool("canUnlock", !volume.IsReadOnly());
 			}
 			fStatusView->SetStatus(message);
 			break;
@@ -829,13 +827,6 @@ StyledEditWindow::Save(BMessage* message)
 	if (!message)
 		return B_ERROR;
 
-	if (message == fSaveMessage && fIsConverted) {
-		// The file holds more than this text. Only replace it when the user
-		// chooses it in the save panel.
-		SaveAs();
-		return B_CANCELED;
-	}
-
 	entry_ref dirRef;
 	const char* name;
 	if (message->FindRef("directory", &dirRef) != B_OK
@@ -927,12 +918,6 @@ StyledEditWindow::Save(BMessage* message)
 	if (fSaveMessage != message) {
 		delete fSaveMessage;
 		fSaveMessage = new BMessage(*message);
-	}
-
-	if (fIsConverted) {
-		// from here on, this is the text file that was just written
-		fIsConverted = false;
-		_SetReadOnly(false);
 	}
 
 	// clear clean modes
@@ -1207,8 +1192,6 @@ StyledEditWindow::_InitWindow(uint32 encoding)
 	fUndoCleans = false;
 	fRedoCleans = false;
 	fClean = true;
-
-	fIsConverted = false;
 
 	// search- state
 	fReplaceString = "";
@@ -1622,15 +1605,7 @@ StyledEditWindow::_LoadFile(entry_ref* ref, const char* forceEncoding)
 					|| (S_IWOTH & st.st_mode);
 		BVolume volume(ref->device);
 		editable = editable && !volume.IsReadOnly();
-
-		// Saving writes text. If a translator made that from another format,
-		// such as RTF, it would replace the original.
-		translator_info info;
-		fIsConverted = BTranslatorRoster::Default()->Identify(&file, NULL,
-				&info, 0, NULL, B_STYLED_TEXT_FORMAT) == B_OK
-			&& info.type != B_TRANSLATOR_TEXT
-			&& info.type != B_STYLED_TEXT_FORMAT;
-		_SetReadOnly(!editable || fIsConverted);
+		_SetReadOnly(!editable);
 	}
 
 	// update alignment
