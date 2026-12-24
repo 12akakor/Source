@@ -396,6 +396,56 @@ jobs:
             echo "::error::Kernel failed after the banner"; exit 1
           fi
 
+      # Test images only: boot the USB image to the desktop, where the
+      # UserBootscript runs /boot/home/tests/translators/test-translators.sh and
+      # writes its output to the syslog (and so to the serial port).
+      - name: Translator test in the running system
+        timeout-minutes: 20
+        run: |
+          set -uo pipefail
+          sudo apt-get install -y -qq ovmf socat
+          USB="$(ls usb/*.img | head -1)"
+          ACCEL=tcg
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm && ACCEL=kvm
+          fi
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd vars-tr.fd
+          : > serial-translators.log
+          qemu-system-x86_64 -machine q35 -cpu max -smp 2 -m 2048 \
+            -accel ${ACCEL} \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file=vars-tr.fd \
+            -drive file="${USB}",format=raw,if=ide,snapshot=on \
+            -display none -serial file:serial-translators.log \
+            -monitor unix:mon-tr.sock,server,nowait -no-reboot &
+          QEMU=$!
+          trap "kill ${QEMU} 2>/dev/null || true" EXIT
+
+          done_re='ALL TESTS PASSED|SOME TESTS FAILED|Kernel Debugging Land|^PANIC:'
+          elapsed=0
+          while ! grep -qaE "${done_re}" serial-translators.log; do
+            if ! kill -0 "${QEMU}" 2>/dev/null; then
+              echo "::error::QEMU exited after ${elapsed}s"; break
+            fi
+            if [ ${elapsed} -ge 900 ]; then
+              echo "::error::no test result after ${elapsed}s"; break
+            fi
+            # Enter picks "Try it out" in the first boot prompt
+            if grep -qa "app_server" serial-translators.log; then
+              echo "sendkey ret" | socat - UNIX-CONNECT:mon-tr.sock >/dev/null || true
+            fi
+            sleep 20
+            elapsed=$(( elapsed + 20 ))
+          done
+          sleep 5
+          kill "${QEMU}" 2>/dev/null; wait "${QEMU}" 2>/dev/null
+
+          grep -aE '^(OK|FAIL) |^  |TESTS PASSED|TESTS FAILED|runtime_loader' \
+            serial-translators.log | tee translators-result.txt
+          { echo "### Translator test"; echo '```'
+            cat translators-result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          grep -qa 'ALL TESTS PASSED' serial-translators.log
+
       - name: Upload guest screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -454,4 +504,5 @@ jobs:
             serial.log
             serial-combined.log
             ovmf-files.txt
+            serial-translators.log
           retention-days: 14
