@@ -306,8 +306,13 @@ LibRAW::ReadImageAt(uint32 index, uint8*& outputBuffer, size_t& bufferSize)
 	OUT.shot_select = index;
 	OUT.output_bps = 8;
 	OUT.output_tiff = 1;
-	OUT.no_auto_bright = 1;
-	OUT.use_auto_wb = 1;
+	// The colors that the camera chose, or automatic ones if it does not tell.
+	if (C.cam_mul[0] > 0 && C.cam_mul[2] > 0)
+		OUT.use_camera_wb = 1;
+	else
+		OUT.use_auto_wb = 1;
+	// Raw data is darker than what cameras make of it.
+	OUT.no_auto_bright = 0;
 	OUT.user_qual = 3;
 
 	// LibRaw is content when it can't make sense of the data, as with formats
