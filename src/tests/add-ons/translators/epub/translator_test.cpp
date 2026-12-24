@@ -6,7 +6,8 @@
 
 // Tests the EPUB add-on next to the one for styled text, which has the text
 // files. The arguments are the paths of both add-ons, and of a book that
-// epub_core_test wrote and that has no attributes yet.
+// epub_core_test wrote and that has no attributes yet. Writes a text file as
+// StyledEdit does, and a book made of it, next to that book.
 
 #include <stdio.h>
 #include <string.h>
@@ -153,6 +154,97 @@ TestAttributes(BTranslatorRoster& roster, BFile& book)
 }
 
 
+static void
+TestWrite(BTranslatorRoster& roster, const char* path)
+{
+	const char* text = "Intro\n\nOne\ncaf\xc3\xa9 bold\n\nTwo\nend\n";
+	BTextView view("text");
+	view.SetStylable(true);
+	view.SetText(text);
+	BFont font;
+	view.GetFontAndColor(0, &font);
+	float bodySize = font.Size();
+	font.SetFace(B_BOLD_FACE);
+	int32 bold = strstr(text, "bold") - text;
+	view.SetFontAndColor(bold, bold + 4, &font);
+	font.SetSize(bodySize * 2);
+	int32 one = strstr(text, "One") - text;
+	view.SetFontAndColor(one, one + 3, &font);
+	int32 two = strstr(text, "Two") - text;
+	view.SetFontAndColor(two, two + 3, &font);
+
+	BString name(path);
+	name << ".txt";
+	BFile file(name, B_READ_WRITE | B_CREATE_FILE | B_ERASE_FILE);
+	BString author("A & B");
+	Check(BTranslationUtils::WriteStyledEditFile(&view, &file) == B_OK
+		&& file.WriteAttrString("META:author", &author) == B_OK,
+		"write a StyledEdit file");
+
+	name << ".epub";
+	BFile book(name, B_READ_WRITE | B_CREATE_FILE | B_ERASE_FILE);
+	translator_info info;
+	Check(roster.Identify(&file, NULL, &info, 0, NULL, kEPUBFormat) == B_OK
+		&& info.type == B_TRANSLATOR_TEXT, "identify text for a book");
+	Check(roster.Translate(&file, &info, NULL, &book, kEPUBFormat) == B_OK
+		&& IsEPUB(roster, book, 0), "make a book");
+	BString value;
+	Check(book.ReadAttrString("META:title", &value) == B_OK && value == "One",
+		"the title of the new book");
+	Check(book.ReadAttrString("META:author", &value) == B_OK
+		&& value == author, "the author of the new book");
+
+	// from the file, and from styled text, which has no attributes
+	BMallocIO styled;
+	BMallocIO fromStyled;
+	Check(roster.Translate(&file, NULL, NULL, &styled, B_STYLED_TEXT_FORMAT)
+			== B_OK
+		&& roster.Translate(&styled, NULL, NULL, &fromStyled, kEPUBFormat)
+			== B_OK, "make a book of styled text");
+	BPositionIO* books[] = { &book, &fromStyled };
+	for (int i = 0; i < 2; i++) {
+		BTextView result("result");
+		result.SetStylable(true);
+		Check(BTranslationUtils::GetStyledText(books[i], &result, &roster)
+				== B_OK
+			&& strcmp(result.Text(), "Intro\n\n\nOne\n\ncaf\xc3\xa9 bold\n\n\n"
+				"Two\n\nend\n") == 0, "the text of the new book");
+		BFont heading;
+		result.GetFontAndColor(strstr(result.Text(), "One") - result.Text(),
+			&heading);
+		result.GetFontAndColor(strstr(result.Text(), "bold") - result.Text(),
+			&font);
+		Check(heading.Size() == bodySize * 2 && font.Size() == bodySize
+			&& (font.Face() & B_BOLD_FACE) != 0, "the fonts of the new book");
+	}
+
+	// another program cut the text, but not the styles
+	view.SetFontAndColor(0, 5, &font);
+	BFile cut(name << ".cut", B_READ_WRITE | B_CREATE_FILE | B_ERASE_FILE);
+	BMallocIO cutBook;
+	BTextView cutView("cut");
+	cutView.SetStylable(true);
+	Check(BTranslationUtils::WriteStyledEditFile(&view, &cut) == B_OK
+		&& cut.SetSize(3) == B_OK
+		&& roster.Translate(&cut, NULL, NULL, &cutBook, kEPUBFormat) == B_OK
+		&& BTranslationUtils::GetStyledText(&cutBook, &cutView, &roster)
+			== B_OK, "make a book of a cut file");
+	cutView.GetFontAndColor(0, &font);
+	Check(font.Size() == bodySize, "the text of a cut file is no heading");
+
+	// damaged styled text, and a binary file
+	for (size_t i = 0; i < styled.BufferLength(); i++) {
+		BMemoryIO cut(styled.Buffer(), i);
+		BMallocIO nothing;
+		roster.Translate(&cut, NULL, NULL, &nothing, kEPUBFormat);
+	}
+	Check(!IsEPUB(roster, book, kEPUBFormat), "no book of a book");
+	BMemoryIO binary("a\0b", 3);
+	Check(roster.Identify(&binary, NULL, &info, 0, NULL, kEPUBFormat) != B_OK,
+		"no book of a binary file");
+}
+
+
 int
 main(int argc, char** argv)
 {
@@ -175,6 +267,7 @@ main(int argc, char** argv)
 	TestIdentify(roster, book);
 	TestTranslate(roster, book);
 	TestAttributes(roster, book);
+	TestWrite(roster, argv[3]);
 	if (sFailures == 0)
 		printf("epub_translator_test: all checks passed\n");
 	return sFailures == 0 ? 0 : 1;
