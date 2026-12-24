@@ -409,6 +409,8 @@ Journal::Journal(Volume* volume)
 	fHasSubtransaction(false),
 	fSeparateSubTransactions(false)
 {
+	_WrapLogPositions();
+
 	recursive_lock_init(&fLock, "bfs journal");
 	mutex_init(&fEntriesLock, "bfs journal entries");
 
@@ -614,6 +616,12 @@ Journal::ReplayLog()
 	}
 
 	PRINT(("replaying worked fine!\n"));
+
+	// The replayed blocks must be on disk before the log is marked as empty,
+	// or a crash could lose them without another replay. If that call fails,
+	// we can't do anything about it anyway.
+	ioctl(fVolume->Device(), B_FLUSH_DRIVE_CACHE);
+
 	fVolume->SuperBlock().log_start = HOST_ENDIAN_TO_BFS_INT64(logEnd);
 	fVolume->SuperBlock().log_end = HOST_ENDIAN_TO_BFS_INT64(logEnd);
 	fVolume->LogStart() = logEnd;
@@ -662,6 +670,15 @@ Journal::_TransactionWritten(int32 transactionID, int32 event, void* _logEntry)
 	Journal* journal = logEntry->GetJournal();
 	disk_super_block& superBlock = journal->fVolume->SuperBlock();
 	bool update = false;
+
+	// The blocks of this transaction have been written back in place, but
+	// may still sit in the drive's cache. They must be on disk before the
+	// log start moves past the entry, or a crash could leave a transaction
+	// that is neither replayed nor complete on disk. The flush is done
+	// before taking fEntriesLock, so that it does not hold up new log
+	// entries; if this entry is not the first one, the log start does not
+	// move now, and the flush of the first one covers these blocks again.
+	ioctl(journal->fVolume->Device(), B_FLUSH_DRIVE_CACHE);
 
 	// Set log_start pointer if possible...
 
@@ -1058,6 +1075,8 @@ Journal::Lock(Transaction* owner, bool separateSubTransactions)
 			return fTransactionID;
 		}
 
+		fVolume->Allocator().TransactionStarted();
+
 		cache_add_transaction_listener(fVolume->BlockCache(), fTransactionID,
 			TRANSACTION_IDLE, _TransactionIdle, this);
 	}
@@ -1076,6 +1095,9 @@ Journal::Unlock(Transaction* owner, bool success)
 			status_t status = _TransactionDone(success);
 			if (status != B_OK)
 				return status;
+
+			if (!success)
+				fVolume->Allocator().TransactionAborted();
 
 			// Unlocking the inodes might trigger new transactions, but we
 			// cannot reuse the current one anymore, as this one is already
@@ -1157,6 +1179,22 @@ Journal::LogResized()
 {
 	fLogSize = fVolume->Log().Length();
 	fMaxTransactionSize = fLogSize / 2 - 5;
+	_WrapLogPositions();
+}
+
+
+/*!	The super block may have the log's first block as log start and end, or a
+	position past the log, see disk_super_block::IsValid(). FreeLogBlocks()
+	needs positions within the log.
+*/
+void
+Journal::_WrapLogPositions()
+{
+	if (fLogSize == 0)
+		return;
+
+	fVolume->LogStart() = fVolume->LogStart() % fLogSize;
+	fVolume->LogEnd() = fVolume->LogEnd() % fLogSize;
 }
 
 

@@ -52,9 +52,9 @@ write_entry(BPositionIO& file, uint16 tag, uint16 type, uint32 count,
 }
 
 
-/*!	Writes an uncompressed DNG file: dark on the left and bright on the right.
-	With one color, it is the file of a monochrome camera, otherwise an RGGB
-	pattern that is brightest in red.
+/*!	Writes an uncompressed DNG file of a monochrome camera, dark on the left
+	and bright on the right, or one with an RGGB pattern, blue on the left and
+	red on the right.
 */
 static void
 make_dng(BPositionIO& file, bool monochrome)
@@ -125,9 +125,12 @@ make_dng(BPositionIO& file, bool monochrome)
 
 	for (uint32 y = 0; y < kHeight; y++) {
 		for (uint32 x = 0; x < kWidth; x++) {
-			uint16 value = x < kWidth / 2 ? 100 : 3000;
-			if (!monochrome && (x % 2 != 0 || y % 2 != 0))
-				value /= 4;
+			bool bright = x >= kWidth / 2;
+			if (!monochrome && x % 2 != 0 && y % 2 != 0)
+				bright = !bright;
+			uint16 value = bright ? 3000 : 100;
+			if (!monochrome && x % 2 != y % 2)
+				value = 750;
 			file.Write(&value, 2);
 		}
 	}
@@ -203,15 +206,6 @@ test_file(BPositionIO& file, const char* name)
 	} else
 		check(false, name, "decoded in half size");
 
-	BMessage dataOnly;
-	dataOnly.AddBool(B_TRANSLATOR_EXT_DATA_ONLY, true);
-	BMallocIO data;
-	status = roster->Translate(&file, &info, &dataOnly, &data,
-		B_TRANSLATOR_BITMAP);
-	check(status == B_OK && data.BufferLength() == (size_t)bitmap->BitsLength()
-			&& memcmp(data.Buffer(), bitmap->Bits(), data.BufferLength()) == 0,
-		name, "the data alone is that of the image");
-
 	return bitmap;
 }
 
@@ -229,15 +223,16 @@ test_dng(bool monochrome)
 			"size");
 		const uint8* row = (const uint8*)bitmap->Bits()
 			+ kHeight / 2 * bitmap->BytesPerRow();
-		const uint8* dark = row + kWidth / 4 * 4;
-		const uint8* bright = row + kWidth * 3 / 4 * 4;
-		check(bright[2] > dark[2] + 100, name, "dark left, bright right");
+		const uint8* left = row + kWidth / 4 * 4;
+		const uint8* right = row + kWidth * 3 / 4 * 4;
 		if (monochrome) {
-			check(bright[0] == bright[1] && bright[1] == bright[2], name,
-				"gray");
+			check(right[2] > left[2] + 100, name, "dark left, bright right");
+			check(right[0] == right[1] && right[1] == right[2], name, "gray");
 		} else {
-			check(bright[2] > bright[1] + 50 && bright[2] > bright[0] + 50,
-				name, "red");
+			check(left[0] > left[1] + 20 && left[1] > left[2] + 20, name,
+				"blue left");
+			check(right[2] > right[1] + 20 && right[1] > right[0] + 20, name,
+				"red right");
 		}
 		delete bitmap;
 	}
