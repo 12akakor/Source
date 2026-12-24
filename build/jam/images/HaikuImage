@@ -63,7 +63,7 @@ AddFilesToHaikuImage home config settings kernel drivers
 local epubFiles = test-epub.sh alice.epub alice.txt ;
 SEARCH on <epub-test>$(epubFiles) = [ FDirName $(HAIKU_TOP) .github x270 epub ] ;
 AddFilesToHaikuImage home tests epub : <epub-test>$(epubFiles)
-	epub_core_test epub_translator_test ;
+	epub_core_test epub_translator_test StyledEditSymlinkSaveTest ;
 
 # import what is shared by all images
 include [ FDirName $(HAIKU_BUILD_RULES_DIR) images definitions common-tail ] ;

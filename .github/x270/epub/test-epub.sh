@@ -44,6 +44,16 @@ rm -f /tmp/plain.out
 translate /tmp/plain.txt /tmp/plain.out TEXT > /dev/null 2>&1
 check "text files still work" cmp /tmp/plain.txt /tmp/plain.out
 
+# StyledEdit must not replace a file of another format with its text
+rm -rf /tmp/se-test; mkdir /tmp/se-test
+if ./StyledEditSymlinkSaveTest /tmp/se-test > /tmp/se.log 2>&1; then
+	pass "StyledEdit save test"
+else
+	bad "StyledEdit save test"
+fi
+sed 's/^/  /' /tmp/se.log
+printf '{\\rtf1\\ansi This is {\\b rich} text.\\par}' > /boot/home/Desktop/rich.rtf
+
 # what a double click does
 open $book
 sleep 8
