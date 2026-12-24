@@ -44,6 +44,33 @@ rm -f /tmp/plain.out
 translate /tmp/plain.txt /tmp/plain.out TEXT > /dev/null 2>&1
 check "text files still work" cmp /tmp/plain.txt /tmp/plain.out
 
+# writing: a file as StyledEdit saves it, made by epub_translator_test
+text="/boot/home/Desktop/story.txt"
+rm -f /tmp/new.epub /tmp/new.txt /tmp/latin.epub /tmp/latin.out
+copyattr -d /tmp/book.epub.txt $text
+translate $text /tmp/new.epub EPUB 2>&1 | sed 's/^/  /'
+check "a StyledEdit file as book, title: $(attr META:title /tmp/new.epub)" \
+	[ "$(attr META:title /tmp/new.epub)" = "One" ]
+check "its author: $(attr META:author /tmp/new.epub)" \
+	[ "$(attr META:author /tmp/new.epub)" = "A & B" ]
+check "its type" \
+	[ "$(attr BEOS:TYPE /tmp/new.epub)" = "application/epub+zip" ]
+translate /tmp/new.epub /tmp/new.txt TEXT 2>&1 | sed 's/^/  /'
+printf 'Intro\n\n\nOne\n\ncaf\303\251 bold\n\n\nTwo\n\nend\n' > /tmp/new.expected
+check "the text of the new book" cmp /tmp/new.txt /tmp/new.expected
+printf 'Un caf\351 tr\350s fort, d\351j\340 pr\352t pour la soir\351e.\n' \
+	> /tmp/latin.txt
+translate /tmp/latin.txt /tmp/latin.epub EPUB 2>&1 | sed 's/^/  /'
+translate /tmp/latin.epub /tmp/latin.out TEXT 2>&1 | sed 's/^/  /'
+printf 'Un caf\303\251 tr\303\250s fort, d\303\251j\303\240 pr\303\252t pour la soir\303\251e.\n' \
+	> /tmp/latin.expected
+check "a Latin 1 text file as book" cmp /tmp/latin.out /tmp/latin.expected
+rm -f /tmp/binary.epub
+translate $addons/EPUBTranslator /tmp/binary.epub EPUB > /dev/null 2>&1
+check "no book of a binary file" [ ! -s /tmp/binary.epub ]
+# the runner checks this book with EPUBCheck
+base64 -w 100 /tmp/new.epub | sed 's/^/EPUB64 /'
+
 # what a double click does
 open $book
 sleep 8

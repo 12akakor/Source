@@ -456,8 +456,18 @@ jobs:
             { echo "### EPUB translator test, ${name}"; echo '```'
               grep -aE '^(OK|FAIL) |^  |TESTS PASSED|TESTS FAILED|runtime_loader' "${log}"
               echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+            # the book that the system wrote, checked by the official tool
+            sed -n 's/^EPUB64 //p' "${log}" | tr -d '\r' | base64 -d \
+              > "screens/written-${name}.epub" \
+              && python3 check-book.py "screens/written-${name}.epub" \
+              | tee -a "$GITHUB_STEP_SUMMARY" || return 1
             grep -qa 'ALL TESTS PASSED' "${log}"
           }
+          pip install --break-system-packages -q epubcheck
+          printf '%s\n' 'import sys' 'from epubcheck import EpubCheck' \
+            'r = EpubCheck(sys.argv[1])' \
+            'print("EPUBCheck", "valid" if r.valid else "INVALID", [m.message for m in r.messages])' \
+            'sys.exit(not r.valid or len(r.messages) > 0)' > check-book.py
 
           result=0
           run_guest x86_64 -machine q35 \
