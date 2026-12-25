@@ -797,6 +797,11 @@ bfs_ioctl(fs_volume* _volume, fs_vnode* _node, void* _cookie, uint32 cmd,
 					&& checker->IncompleteStatus() != B_OK) {
 					// a rebuilt index may lack an inode
 					checker->Control().status = checker->IncompleteStatus();
+				} else if (status == B_ENTRY_NOT_FOUND
+					&& checker->Control().status == B_ENTRY_NOT_FOUND
+					&& checker->RepairStatus() != B_OK) {
+					// an entry could not be renamed or removed
+					checker->Control().status = checker->RepairStatus();
 				}
 			}
 
@@ -1546,16 +1551,18 @@ bfs_write(fs_volume* _volume, fs_vnode* _node, void* _cookie, off_t pos,
 
 	file_cookie* cookie = (file_cookie*)_cookie;
 
-	if (cookie->open_mode & O_APPEND)
-		pos = inode->Size();
-
 	Transaction transaction;
 		// We are not starting the transaction here, since
 		// it might not be needed at all (the contents of
 		// regular files aren't logged)
 
-	status_t status = inode->WriteAt(transaction, pos, (const uint8*)buffer,
-		_length);
+	status_t status;
+	if ((cookie->open_mode & O_APPEND) != 0) {
+		status = inode->Append(transaction, (const uint8*)buffer, _length);
+	} else {
+		status = inode->WriteAt(transaction, pos, (const uint8*)buffer,
+			_length);
+	}
 	if (status == B_OK)
 		status = transaction.Done();
 	if (status == B_OK) {
