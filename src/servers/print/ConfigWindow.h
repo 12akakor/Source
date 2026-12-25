@@ -53,6 +53,7 @@ private:
 			void	SetupPrintersMenu(BMenu* menu);
 			void	UpdateAppSettings(const char* mime, const char* printer);
 			void	UpdateSettings(bool read);
+			void	UseDefaultSettings();
 			void	UpdateUI();
 			void	Setup(config_setup_kind);
 

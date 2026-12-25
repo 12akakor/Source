@@ -463,7 +463,34 @@ ConfigWindow::UpdateSettings(bool read)
 			p->SetJobSettings(&fJobSettings);
 		}
 	}
+	if (read)
+		UseDefaultSettings();
 	UpdateUI();
+}
+
+
+/*!	Fills in what the user has not chosen yet, so that OK works right away. */
+void
+ConfigWindow::UseDefaultSettings()
+{
+	if (fCurrentPrinter == NULL)
+		return;
+
+	if (fPageSettings.IsEmpty()) {
+		BMessage settings;
+		if (fCurrentPrinter->GetDefaultSettings(settings) != B_OK
+			|| !settings.HasRect(PSRV_FIELD_PAPER_RECT)) {
+			return;
+		}
+		fPageSettings = settings;
+	}
+
+	if (fKind == kJobSetup && fJobSettings.IsEmpty()) {
+		fJobSettings = fPageSettings;
+		fJobSettings.SetInt32(PSRV_FIELD_FIRST_PAGE, 1);
+		fJobSettings.SetInt32(PSRV_FIELD_LAST_PAGE, INT_MAX);
+		fJobSettings.SetInt32(PSRV_FIELD_COPIES, 1);
+	}
 }
 
 
