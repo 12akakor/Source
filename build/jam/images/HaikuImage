@@ -59,11 +59,13 @@ SEARCH on <x270-settings>rmi4_smbus = [ FDirName $(HAIKU_TOP) .github x270 ] ;
 AddFilesToHaikuImage home config settings kernel drivers
 	: <x270-settings>rmi4_smbus : rmi4_smbus ;
 
-# test: SVG translator, see .github/x270/translators
-local translatorFiles = test-translators.sh lion.svg icons.svg bomb.svg blur.svg ;
+# test: SVG and AVIF translators, see .github/x270/translators
+local translatorFiles = test-translators.sh lion.svg icons.svg bomb.svg blur.svg
+	text.svg photo.png ;
 SEARCH on <tr-test>$(translatorFiles)
 	= [ FDirName $(HAIKU_TOP) .github x270 translators ] ;
 AddFilesToHaikuImage home tests translators : <tr-test>$(translatorFiles)
+	avif_translator_test glyph_shapes_test
 	[ FFilterByBuildFeatures svg_core_test@!gcc2 svg_translator_test@!gcc2 ] ;
 
 # import what is shared by all images

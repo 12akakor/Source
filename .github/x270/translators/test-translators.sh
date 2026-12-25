@@ -1,5 +1,5 @@
 #!/bin/bash
-# Test images only: SVG translator test. Runs at boot from the UserBootscript
+# Test images only: SVG and AVIF translator test. Runs at boot from the UserBootscript
 # and by hand: bash /boot/home/tests/translators/test-translators.sh
 # Every line that starts with OK or FAIL is one check.
 cd "$(dirname "$0")"
@@ -11,7 +11,7 @@ pass() { echo "OK $*"; }
 bad() { echo "FAIL $*"; fail=1; }
 
 # -s KILL because a crash waits for the debugger
-for t in svg_core_test svg_translator_test; do
+for t in svg_core_test svg_translator_test avif_translator_test glyph_shapes_test; do
 	timeout -s KILL 180 ./$t /boot/system/add-ons/Translators/SVGTranslator \
 		> "$work/$t.out" 2>&1
 	rc=$?
@@ -21,7 +21,7 @@ done
 
 translate --list 2>/dev/null | grep -q "SVG images" && pass "translate knows SVG" \
 	|| bad "translate knows SVG"
-for f in lion.svg icons.svg; do
+for f in lion.svg icons.svg text.svg; do
 	timeout -s KILL 60 translate $f "$work/$f.png" PNG > "$work/log" 2>&1
 	[ "$(stat -c %s "$work/$f.png" 2>/dev/null || echo 0)" -gt 5000 ] \
 		&& pass "read $f" \
@@ -44,8 +44,14 @@ for f in deep.svg bomb.svg blur.svg; do
 		|| bad "refuse $f (exit $rc)"
 done
 
+# a photo as AVIF, with the default settings
+time timeout -s KILL 120 translate photo.png pictures/photo.avif AVIF
+size=$(stat -c %s pictures/photo.avif 2>/dev/null || echo 0)
+[ $size -gt 100000 ] && pass "save photo.avif ($size bytes)" \
+	|| bad "save photo.avif ($size bytes)"
+
 # Tracker makes thumbnails in a thread with a small stack
-cp lion.svg icons.svg deep.svg bomb.svg blur.svg pictures/
+cp photo.png lion.svg icons.svg text.svg deep.svg bomb.svg blur.svg pictures/
 mimeset -F pictures/*
 tracker=$(ps | grep "/boot/system/Tracker" | grep -v grep | awk '{print $2}' | head -1)
 open /boot/home/tests/translators/pictures
@@ -53,13 +59,13 @@ for i in $(seq 1 30); do
 	n=$(for f in pictures/*; do
 		listattr "$f" 2>/dev/null | grep -q "Media:Thumbnail" && echo x
 	done | wc -l)
-	[ $n -ge 2 ] && break
+	[ $n -ge 5 ] && break
 	sleep 2
 done
 sleep 5
-[ $n -eq 2 ] && pass "Tracker makes 2 thumbnails" \
+[ $n -eq 5 ] && pass "Tracker makes 5 thumbnails" \
 	|| { for f in pictures/*; do echo "  $f $(catattr -d BEOS:TYPE $f) $(listattr $f | grep -c Media:Thumbnail)"; done
-		bad "Tracker makes 2 thumbnails (got $n)"; }
+		bad "Tracker makes 5 thumbnails (got $n)"; }
 now=$(ps | grep "/boot/system/Tracker" | grep -v grep | awk '{print $2}' | head -1)
 [ -n "$now" -a "$now" = "$tracker" ] && pass "Tracker still runs" \
 	|| bad "Tracker still runs (team \"$tracker\", now \"$now\")"
