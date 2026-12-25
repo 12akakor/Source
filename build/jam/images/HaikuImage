@@ -54,5 +54,22 @@ if $(HAIKU_BUILD_TYPE) = regular {
 		: intel_sof_baytrail_firmware.hpkg : nameFromMetaInfo ;
 }
 
+# test: InterTouch on, so the ThinkPad X270 touchpad runs over SMBus
+SEARCH on <x270-settings>rmi4_smbus = [ FDirName $(HAIKU_TOP) .github x270 ] ;
+AddFilesToHaikuImage home config settings kernel drivers
+	: <x270-settings>rmi4_smbus : rmi4_smbus ;
+
+# test: F2FS test images, see .github/x270/f2fs
+local f2fsTestFiles = linux.img.gz small.img.gz extra.img.gz damaged.img.gz
+	unclean.img.gz quota.img.gz prealloc.img.gz flags.img.gz
+	locked.img.gz bad-own_node.img.gz bad-other_node.img.gz bad-volume_name.img.gz
+	bad-missing_inode.img.gz bad-parent_is_file.img.gz
+	bad-parent_is_child.img.gz bad-root_is_file.img.gz
+	bad-missing_orphan.img.gz bad-synced_circle.img.gz bad-block_count.img.gz test-f2fs.sh ;
+SEARCH on <f2fs-test>$(f2fsTestFiles)
+	= [ FDirName $(HAIKU_TOP) .github x270 f2fs out ] ;
+AddFilesToHaikuImage home tests f2fs : <f2fs-test>$(f2fsTestFiles)
+	f2fs_test_helper ;
+
 # import what is shared by all images
 include [ FDirName $(HAIKU_BUILD_RULES_DIR) images definitions common-tail ] ;

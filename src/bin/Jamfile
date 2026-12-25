@@ -59,6 +59,7 @@ StdBinCommands
 # Haiku-specific code
 StdBinCommands
 	boot_process_done.cpp
+	f2fs_test_helper.cpp
 	fdinfo.cpp
 	mount.c
 	rmattr.cpp
