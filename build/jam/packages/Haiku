@@ -122,6 +122,7 @@ AddFilesToPackage add-ons kernel generic :
 	dpc
 	dw_axi_dma@riscv64
 	jh7110_clock_reset@riscv64
+	meson_hdmitx@arm64
 	mpu401
 	scsi_periph
 	smbios@x86,x86_64
