@@ -49,8 +49,8 @@ ps | grep -v grep | grep -q -- "--pdf-" && bad "no helper left" \
 ls -d "/boot/home/config/settings/printers/Save as PDF" > /dev/null \
 	&& pass "the image has the printer" || bad "the image has the printer"
 # for the workflow, which reads the text with another PDF program
-base64 -w 100 print.pdf | awk '{ printf "B64 %05d %s\n", NR, $0 }'
-echo "B64 END"
+base64 -w 100 print.pdf | awk '{ printf "B64 %05d %s\n", NR, $0 }' \
+	> /dev/dprintf
 
 # what a double click does: a file with only its name, no type
 rm -f /boot/home/Desktop/double-click.pdf
