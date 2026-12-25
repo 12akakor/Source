@@ -155,6 +155,10 @@ jobs:
                   "/tools/cross-tools-${SECONDARY}/bin/${SECONDARY_TRIPLE}-"
               fi
               ../configure "$@" --distro-compatibility default
+              if [ "${ARCH}" = x86_64 ]; then
+                jam -q -j"$(nproc)" "<build>package_repo"
+                (cd /src && .github/scripts/prepare-haikuports-security-repo.sh)
+              fi
               jam -q -j"$(nproc)" "${JAM_TARGET}"
               if [ "${ARCH}" = x86_64 ]; then
                 # the native 64-bit EFI loader, for firmware that only runs 64-bit images
@@ -452,6 +456,12 @@ jobs:
           fi
           truncate -s 256M ci-disk.img
           mkfs.exfat -q -c 32K -L RKEXFATCI ci-disk.img
+          truncate -s 64M stick.img
+          mkfs.exfat -q -L RKSTICK stick.img
+          mkdir -p stick-mnt screens
+          sudo mount -o loop,uid=$(id -u) stick.img stick-mnt
+          echo hello > stick-mnt/hello
+          sudo umount stick-mnt
           ACCEL=tcg
           if [ -e /dev/kvm ]; then
             sudo chmod 666 /dev/kvm && ACCEL=kvm
@@ -465,6 +475,7 @@ jobs:
             -drive if=pflash,format=raw,file=vars64.fd \
             -drive file=usb/hybrid-usb.img,format=raw,if=ide,snapshot=on \
             -drive file=ci-disk.img,format=raw,if=ide \
+            -device qemu-xhci,id=xhci \
             -display none -serial file:serial-exfat.log \
             -monitor unix:mon.sock,server,nowait -no-reboot &
           QEMU=$!
@@ -472,17 +483,30 @@ jobs:
 
           done_re='ALL TESTS PASSED|SOME TESTS FAILED|Kernel Debugging Land|^PANIC:'
           elapsed=0
+          plugged=; shot=
+          mon() { echo "$1" | socat -t 2 - UNIX-CONNECT:mon.sock | tail -n +2 || true; }
           while ! grep -qE "${done_re}" serial-exfat.log; do
+            if [ -z "${plugged}" ] && grep -q 'exfat: plug the stick in now' serial-exfat.log; then
+              echo "plugging the stick in after ${elapsed}s"
+              mon 'drive_add 0 if=none,id=stick,file=stick.img,format=raw'
+              mon 'device_add usb-storage,id=usbstick,bus=xhci.0,drive=stick,removable=on'
+              plugged=1
+            fi
+            if [ -z "${shot}" ] && grep -q 'exfat: the prompt was looked for' serial-exfat.log; then
+              mon 'screendump screens/exfat-prompt.png -f png'
+              sleep 2
+              shot=1
+            fi
             if ! kill -0 "${QEMU}" 2>/dev/null; then
               echo "::error::QEMU exited after ${elapsed}s"; break
             fi
             # Enter picks "Try it out" in the first boot prompt; it does
             # nothing on the desktop
-            if grep -q "app_server" serial-exfat.log; then
+            if grep -q "app_server" serial-exfat.log && [ -z "${plugged}" -o -n "${shot}" ]; then
               echo "sendkey ret" | socat - UNIX-CONNECT:mon.sock >/dev/null || true
             fi
-            sleep 20
-            elapsed=$(( elapsed + 20 ))
+            sleep 5
+            elapsed=$(( elapsed + 5 ))
           done
           sleep 5
           kill "${QEMU}" 2>/dev/null; wait "${QEMU}" 2>/dev/null
@@ -516,6 +540,14 @@ jobs:
           if [ $result != 0 ]; then
             echo "::error::exFAT test failed"; tail -80 serial-exfat.log; exit 1
           fi
+
+      - name: Upload the screenshot of the exFAT prompt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exfat-prompt
+          path: screens/exfat-prompt.png
+          if-no-files-found: ignore
 
       - name: Keep the exFAT CI disk for analysis
         if: failure()

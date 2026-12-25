@@ -407,6 +407,34 @@ if mountvolume RKEXFATCI 2>/dev/null && [ -d /RKEXFATCI ]; then
 		| xargs -0 sha256sum > MANIFEST)
 	sync
 	mountvolume -u RKEXFATCI && echo "exfat: ci disk unmounted"
+
+	# the runner plugs in a USB stick when it reads this, makes a screenshot
+	# when the prompt is open, and then presses Enter: "Mount read-only"
+	echo "exfat: plug the stick in now"
+	prompt=0
+	for i in $(seq 1 60); do
+		ps -a 2>/dev/null | grep -q "w>Mount warning" && { prompt=1; break; }
+		[ -d /RKSTICK ] && break
+		sleep 1
+	done
+	if [ $prompt = 1 ]; then
+		pass "stick: the user is asked how to mount it"
+		[ ! -d /RKSTICK ] && pass "stick: it is not mounted before the answer" \
+			|| bad "stick: it is not mounted before the answer"
+	else
+		[ -d /RKSTICK ] && bad "stick: it was mounted without a question" \
+			|| bad "stick: no question and no volume"
+	fi
+	echo "exfat: the prompt was looked for"
+	for i in $(seq 1 60); do [ -d /RKSTICK ] && break; sleep 1; done
+	[ "$(cat /RKSTICK/hello 2>/dev/null)" = "hello" ] \
+		&& pass "stick: it is mounted" || bad "stick: it is mounted"
+	if touch /RKSTICK/new 2>/dev/null; then
+		bad "stick: \"Mount read-only\" does not allow writing"
+	else
+		pass "stick: \"Mount read-only\" does not allow writing"
+	fi
+	mountvolume -u RKSTICK
 fi
 
 # a folder with the read-only attribute, as Windows sets it on customised
