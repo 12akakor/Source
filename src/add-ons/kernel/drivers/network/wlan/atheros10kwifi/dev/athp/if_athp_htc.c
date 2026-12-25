@@ -381,6 +381,10 @@ static int ath10k_htc_process_trailer(struct ath10k_htc *htc,
 							 record->hdr.len,
 							 src_eid);
 			break;
+		case ATH10K_HTC_RECORD_LOOKAHEAD:
+		case ATH10K_HTC_RECORD_LOOKAHEAD_BUNDLE:
+			/* if_athp_sdio.c has read these from the mailbox */
+			break;
 		default:
 			ath10k_warn(ar, "Unhandled record: id:%d length:%d\n",
 				    record->hdr.id, record->hdr.len);
@@ -702,6 +706,15 @@ int ath10k_htc_wait_target(struct ath10k_htc *htc)
 		   htc->total_transmit_credits,
 		   htc->target_credit_size);
 
+	/* Older targets send the short message, and never bundle */
+	htc->max_msgs_per_htc_bundle = 0;
+	if (htc->control_resp_len >=
+	    sizeof(msg->hdr) + sizeof(msg->ready_ext)) {
+		htc->max_msgs_per_htc_bundle =
+		    min_t(int, msg->ready_ext.max_msgs_per_htc_bundle,
+			  ATH10K_HTC_MAX_MSGS_PER_BUNDLE);
+	}
+
 	if ((htc->total_transmit_credits == 0) ||
 	    (htc->target_credit_size == 0)) {
 		ath10k_err(ar, "Invalid credit size received\n");
@@ -935,6 +948,13 @@ int ath10k_htc_start(struct ath10k_htc *htc)
 	msg = (struct ath10k_htc_msg *)pbuf->m->m_data;
 	msg->hdr.message_id =
 		__cpu_to_le16(ATH10K_HTC_MSG_SETUP_COMPLETE_EX_ID);
+
+	if (ar->hif.bus == ATH10K_BUS_SDIO && htc->max_msgs_per_htc_bundle > 0) {
+		msg->setup_complete_ext.flags =
+			__cpu_to_le32(ATH10K_HTC_SETUP_COMPLETE_FLAGS_RX_BNDL_EN);
+		msg->setup_complete_ext.max_msgs_per_bundled_recv =
+			htc->max_msgs_per_htc_bundle;
+	}
 
 	ath10k_dbg(ar, ATH10K_DBG_HTC, "HTC is using TX credit flow control\n");
 

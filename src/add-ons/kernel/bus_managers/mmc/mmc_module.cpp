@@ -193,6 +193,19 @@ mmc_bus_sdio_set_interrupt_handler(device_node* node, void* cookie,
 
 
 static status_t
+mmc_bus_sdio_reset(device_node* node, void* cookie, uint16_t* _rca)
+{
+	MMCBus* bus = (MMCBus*)cookie;
+
+	bus->AcquireBus();
+	status_t result = bus->ResetSdioCard(_rca);
+	bus->ReleaseBus();
+
+	return result;
+}
+
+
+static status_t
 std_ops(int32 op, ...)
 {
 	switch (op) {
@@ -248,7 +261,8 @@ mmc_device_interface mmc_bus_controller_module = {
 	mmc_bus_set_timing,
 	mmc_bus_sdio_rw_direct,
 	mmc_bus_sdio_rw_extended,
-	mmc_bus_sdio_set_interrupt_handler
+	mmc_bus_sdio_set_interrupt_handler,
+	mmc_bus_sdio_reset
 };
 
 

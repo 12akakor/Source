@@ -459,6 +459,48 @@ int ath10k_htt_send_rx_ring_cfg_ll(struct ath10k_htt *htt)
 	return 0;
 }
 
+/*
+ * An SDIO chip sends received frames as messages, it uses no ring in host
+ * memory. The firmware still wants the configuration.
+ */
+int ath10k_htt_send_rx_ring_cfg_hl(struct ath10k_htt *htt)
+{
+	struct ath10k *ar = htt->ar;
+	struct athp_buf *skb;
+	struct htt_cmd *cmd;
+	struct htt_rx_ring_setup_ring *ring;
+	int len;
+	int ret;
+
+	len = sizeof(cmd->hdr) + sizeof(cmd->rx_setup.hdr) + sizeof(*ring);
+	skb = ath10k_htc_alloc_skb(ar, len);
+	if (!skb)
+		return -ENOMEM;
+
+	mbuf_skb_put(skb->m, len);
+
+	cmd = (struct htt_cmd *)mbuf_skb_data(skb->m);
+	ring = &cmd->rx_setup.rings[0];
+
+	cmd->hdr.msg_type = HTT_H2T_MSG_TYPE_RX_RING_CFG;
+	cmd->rx_setup.hdr.num_rings = 1;
+
+	memset(ring, 0, sizeof(*ring));
+	ring->rx_ring_len = __cpu_to_le16(HTT_RX_RING_SIZE_MIN);
+	ring->rx_ring_bufsize = __cpu_to_le16(HTT_RX_BUF_SIZE);
+	ring->flags = __cpu_to_le16(HTT_RX_RING_FLAGS_MSDU_PAYLOAD
+	    | HTT_RX_RING_FLAGS_UNICAST_RX
+	    | HTT_RX_RING_FLAGS_MULTICAST_RX);
+
+	ret = ath10k_htc_send(&htt->ar->htc, htt->eid, skb);
+	if (ret) {
+		athp_freebuf(ar, &ar->buf_tx, skb);
+		return ret;
+	}
+
+	return 0;
+}
+
 int ath10k_htt_h2t_aggr_cfg_msg(struct ath10k_htt *htt,
 				u8 max_subfrms_ampdu,
 				u8 max_subfrms_amsdu)
@@ -689,6 +731,13 @@ ath10k_htt_tx(struct ath10k_htt *htt, struct athp_buf *msdu)
 	/* Ok, we're not modifying the msdu further, so sync here */
 	athp_dma_mbuf_pre_xmit(ar, &ar->buf_tx.dh, &msdu->mb);
 
+	/*
+	 * An SDIO chip can't fetch the frame from host memory, so all of it
+	 * follows the descriptor.
+	 */
+	if (ar->hif.bus == ATH10K_BUS_SDIO)
+		prefetch_len = mbuf_skb_len(msdu->m);
+
 	switch (skb_cb->txmode) {
 	case ATH10K_HW_TXRX_RAW:
 	case ATH10K_HW_TXRX_NATIVE_WIFI:
@@ -728,6 +777,9 @@ ath10k_htt_tx(struct ath10k_htt *htt, struct athp_buf *msdu)
 		frags_paddr = msdu->mb.paddr;
 		break;
 	}
+
+	if (ar->hif.bus == ATH10K_BUS_SDIO)
+		frags_paddr = 0;
 
 	/* Normally all commands go through HTC which manages tx credits for
 	 * each endpoint and notifies when tx is completed.

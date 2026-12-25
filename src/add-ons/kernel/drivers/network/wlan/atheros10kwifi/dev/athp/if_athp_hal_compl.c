@@ -32,6 +32,8 @@
 int
 ath10k_compl_wakeup_all(struct ath10k_compl *p)
 {
+	/* what it stands for may be done before anyone waits for it */
+	atomic_store_rel_int(&p->done, 1);
 	wakeup(p);
 	return 0;
 }
@@ -39,6 +41,7 @@ ath10k_compl_wakeup_all(struct ath10k_compl *p)
 int
 ath10k_compl_wakeup_one(struct ath10k_compl *p)
 {
+	atomic_store_rel_int(&p->done, 1);
 	wakeup_one(p);
 	return 0;
 }
@@ -47,8 +50,6 @@ int
 ath10k_compl_wait(struct ath10k_compl *p, const char *str,
     struct mtx *m, int timo)
 {
-	int ret;
-
 	/* Ensure timeout isn't 0; we don't have a mutex here */
 	/* XXX TODO: convert these to mutexes! */
 	if (timo == 0) {
@@ -63,17 +64,19 @@ ath10k_compl_wait(struct ath10k_compl *p, const char *str,
 		timo = 20;
 
 	/* Already done? don't bother sleeping */
-	if (p->done > 0)
+	if (atomic_load_int(&p->done) != 0)
 		return 1;
 
-	ret = mtx_sleep(p, m, 0, str, timo);
+	(void) mtx_sleep(p, m, 0, str, timo);
 
-	/* Linux compat hack - return 0 if we timed out; else the 'time left' */
-	if (ret == EWOULDBLOCK) {
-		return 0;
-	}
-	p->done++;
-	return 1;
+	/*
+	 * Linux compat hack - return 0 if we timed out; else the 'time left'.
+	 *
+	 * shortcut: the mutex isn't held by who sets done, so a wakeup just
+	 * before the sleep only shows here, after the timeout. Give the
+	 * completion its own mutex when that delay is seen.
+	 */
+	return atomic_load_int(&p->done) != 0;
 }
 
 void

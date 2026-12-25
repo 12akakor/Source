@@ -54,6 +54,7 @@ struct ath10k;
 
 enum ath10k_bus {
 	ATH10K_BUS_PCI,
+	ATH10K_BUS_SDIO,
 };
 
 static inline const char *
@@ -62,6 +63,8 @@ ath10k_bus_str(enum ath10k_bus bus)
 	switch (bus) {
 	case ATH10K_BUS_PCI:
 		return "pci";
+	case ATH10K_BUS_SDIO:
+		return "sdio";
 	}
 
 	return "unknown";
@@ -77,6 +80,7 @@ struct athp_crypto_key {
 };
 
 #define ATH10K_MAX_NUM_PEER_IDS (1 << 11) /* htt rx_desc limit */
+#define ATH10K_HTT_NUM_EXT_TIDS 32
 
 struct ath10k_peer {
 	TAILQ_ENTRY(ath10k_peer) list;
@@ -86,6 +90,14 @@ struct ath10k_peer {
 
 	/* protected by ar->data_lock */
 	struct athp_crypto_key keys[WMI_MAX_KEY_INDEX + 1];
+
+	/*
+	 * Cipher (%htt_security_types) per HTT_TXRX_SEC_, and the last packet
+	 * number per HTT tid, 0 when there is none yet. Only used on SDIO,
+	 * protected by ar->data_lock.
+	 */
+	u8 rx_sec_type[2];
+	u64 rx_last_pn[ATH10K_HTT_NUM_EXT_TIDS];
 };
 
 struct ath10k_sta {
@@ -396,6 +408,7 @@ enum ath10k_tx_pause_reason {
 
 struct ath10k_hw_params {
 	u32 id;
+	enum ath10k_bus bus;	/* PCI if not set */
 	const char *name;
 	u32 patch_load_addr;
 	int uart_pin;

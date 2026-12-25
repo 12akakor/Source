@@ -86,6 +86,13 @@ enum qca6174_chip_id_rev {
 #define QCA99X0_HW_2_0_BOARD_DATA_FILE "board.bin"
 #define QCA99X0_HW_2_0_PATCH_LOAD_ADDR	0x1234
 
+/* QCA9377 1.1 definitions */
+#define QCA9377_HW_1_1_DEV_VERSION	0x05020001
+/* The SDIO firmware isn't the one for PCI, though linux-firmware has both */
+#define QCA9377_HW_1_0_SDIO_FW_DIR	ATH10K_FW_DIR "_QCA9377_hw1.0_sdio"
+#define QCA9377_HW_1_0_BOARD_DATA_FILE	"board.bin"
+#define QCA9377_HW_1_0_PATCH_LOAD_ADDR	0x1234
+
 #define ATH10K_FW_API2_FILE		"firmware-2.bin"
 #define ATH10K_FW_API3_FILE		"firmware-3.bin"
 
@@ -364,9 +371,11 @@ enum ath10k_hw_rate_cck {
 #define TARGET_TLV_NUM_VDEVS			4
 #define TARGET_TLV_NUM_STATIONS			32
 #define TARGET_TLV_NUM_PEERS			35
+#define TARGET_QCA9377_HL_NUM_PEERS		15
 #define TARGET_TLV_NUM_TDLS_VDEVS		1
 #define TARGET_TLV_NUM_TIDS			((TARGET_TLV_NUM_PEERS) * 2)
 #define TARGET_TLV_NUM_MSDU_DESC		(1024 + 32)
+#define TARGET_TLV_NUM_MSDU_DESC_HL		1024
 #define TARGET_TLV_NUM_WOW_PATTERNS		22
 
 /* Diagnostic Window */

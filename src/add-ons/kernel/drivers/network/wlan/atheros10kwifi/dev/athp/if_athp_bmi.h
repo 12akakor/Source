@@ -180,6 +180,9 @@ struct bmi_target_info {
 };
 
 /* in msec */
+/* On SDIO the chip may send this before the target info */
+#define BMI_TARGET_VERSION_SENTINEL 0xffffffff
+
 #define BMI_COMMUNICATION_TIMEOUT_HZ (2 * HZ)
 
 #define BMI_CE_NUM_TO_TARG 0

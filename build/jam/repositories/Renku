@@ -42,7 +42,7 @@ if $(HAIKU_BUILD_TYPE) = test {
 }
 
 if $(HAIKU_BUILD_TYPE) = regular {
-	if $(TARGET_ARCH) = x86_64 {
+	if $(TARGET_ARCH) in x86_64 arm64 {
 		packages += atheros10k_wifi_firmwares ;
 	}
 	packages += intel_bluetooth_firmwares ;

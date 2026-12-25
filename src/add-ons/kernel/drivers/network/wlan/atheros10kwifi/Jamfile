@@ -21,6 +21,7 @@ KernelAddon atheros10kwifi :
 	glue.c
 
 	if_athp_pci.c
+	if_athp_sdio.c
 	if_athp_main.c
 	if_athp_debug.c
 	athp_idr.c
@@ -55,5 +56,6 @@ KernelAddon atheros10kwifi :
 	regd.c
 	:
 	freebsd_wlan.a
+	freebsd_sdio.a
 	libfreebsd_network.a
 	;

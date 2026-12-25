@@ -267,6 +267,7 @@ public:
 									uint32 blockSize);
 			void				SetCardInterrupt(void (*handler)(void*),
 									void* cookie);
+			status_t			PowerCycle();
 			void				Terminate();
 
 			int32				HandleInterrupt();
@@ -1002,6 +1003,14 @@ MesonGxMmcBus::SetBusWidth(int width)
 }
 
 
+/*!	See mmc_bus_interface::power_cycle. Only the Wi-Fi chip can be switched. */
+status_t
+MesonGxMmcBus::PowerCycle()
+{
+	return fDevice.IsWifiPort() ? _PowerOnWifi() : B_NOT_SUPPORTED;
+}
+
+
 void
 MesonGxMmcBus::Terminate()
 {
@@ -1335,6 +1344,13 @@ meson_gx_mmc_set_card_interrupt(void* cookie, void (*handler)(void*),
 }
 
 
+static status_t
+meson_gx_mmc_power_cycle(void* cookie)
+{
+	return ((MesonGxMmcBus*)cookie)->PowerCycle();
+}
+
+
 static driver_module_info sMesonGxMmcDriver = {
 	{
 		MESON_GX_MMC_DRIVER_MODULE_NAME,
@@ -1368,7 +1384,8 @@ static mmc_bus_interface sMesonGxMmcBus = {
 	.read_data = meson_gx_mmc_read_data,
 	.set_timing = meson_gx_mmc_set_timing,
 	.transfer_io = meson_gx_mmc_transfer_io,
-	.set_card_interrupt = meson_gx_mmc_set_card_interrupt
+	.set_card_interrupt = meson_gx_mmc_set_card_interrupt,
+	.power_cycle = meson_gx_mmc_power_cycle
 };
 
 module_dependency module_dependencies[] = {
