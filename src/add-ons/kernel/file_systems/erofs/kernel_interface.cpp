@@ -153,9 +153,6 @@ erofs_get_vnode(fs_volume* _volume, ino_t id, fs_vnode* _node, int* _type,
 		return B_NO_MEMORY;
 
 	status_t status = inode->Init();
-	// the VFS does not check this when it mounts the volume
-	if (status == B_OK && id == volume->RootID() && !inode->IsDirectory())
-		status = B_BAD_DATA;
 	if (status != B_OK) {
 		ERROR("could not read inode %" B_PRIdINO ": %s\n", id,
 			strerror(status));
