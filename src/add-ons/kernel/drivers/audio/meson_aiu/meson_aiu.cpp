@@ -32,16 +32,22 @@
  * SUCH DAMAGE.
  */
 
-/*	HDMI audio of the Amlogic GXL SoCs (S905X, S905D). Chapter and page
-	numbers are those of the S905X Datasheet, revision 0.2.
+/*	Audio of the Amlogic GXL SoCs (S905X, S905D): HDMI, analog and SPDIF, all
+	three with the same sound. Chapter and page numbers are those of the
+	S905X Datasheet, revision 0.2.
 
 	The audio interface unit ("AIU", chapter 29) reads the samples from a
-	ring buffer in memory by itself and sends them as I2S to the HDMI
-	transmitter, a Synopsys DesignWare HDMI TX, which puts them in the HDMI
-	signal. The datasheet describes the AIU, the clocks and how to reach the
-	transmitter's registers, but not those registers: they come from NetBSD.
-	What the datasheet leaves open about the AIU (the 256 byte blocks, the
-	reset before a start, the bit clock skew) was checked against Linux's
+	ring buffer in memory by itself. It has two readers for this. One makes
+	I2S, for the HDMI transmitter and for the DAC in the SoC, the other makes
+	SPDIF (IEC 60958). They run from the same clock.
+
+	The HDMI transmitter is a Synopsys DesignWare HDMI TX. The datasheet
+	describes the AIU, the clocks and how to reach the transmitter's
+	registers, but not those registers: they come from NetBSD. It does not
+	describe the registers of the DAC (T9015) either: their addresses and
+	bits were looked up in Linux's sound/soc/codecs/t9015.c. What it leaves
+	open about the AIU (the 256 byte blocks, the reset before a start, the
+	bit clock skew, the data delay for the DAC) was checked against Linux's
 	sound/soc/meson/aiu*.c.
 
 	The video side belongs to the boot firmware, which chose the mode and
@@ -53,7 +59,12 @@
 	sleep until the next buffer is due.
 
 	shortcut: 48 kHz, 16 bit stereo only, the system mixer converts the
-	rest. The analog output (T9015 codec) is not driven. */
+	rest.
+
+	shortcut: the amplifier and SPDIF pins are those of Amlogic's P212 board
+	and the TV boxes made after it. Take them from the device tree once there
+	is a GPIO driver, or before this runs on a board that uses them for
+	something else. */
 
 
 #include <AutoDeleterOS.h>
@@ -82,7 +93,16 @@
 #define ERROR(x...)	dprintf(DRIVER_NAME ": " x)
 
 
-// AIU registers, pages 402 - 412. The datasheet counts in 32 bit words.
+// AIU registers, pages 400 - 418. The datasheet counts in 32 bit words.
+#define AIU_958_MISC				(0x04 * 4)
+#define		SPDIF_MISC_16_BIT_HIGH		(2u << 5)	// in the upper 16 of 24
+#define		SPDIF_MISC_16_BIT			(1u << 1)
+#define AIU_958_DCU_FF_CTRL			(0x07 * 4)
+#define		SPDIF_FIFO_ENABLE			(1u << 0)
+#define AIU_958_CHSTAT_L0			(0x08 * 4)
+#define AIU_958_CHSTAT_L1			(0x09 * 4)
+#define AIU_958_CTRL				(0x0a * 4)
+#define		SPDIF_CTRL_HOLD				(1u << 0)
 #define AIU_I2S_SOURCE_DESC			(0x0d * 4)
 #define		SOURCE_DESC_SPLIT			(1u << 11)	// samples interleaved
 #define		SOURCE_DESC_32_BIT			(1u << 9)
@@ -101,6 +121,9 @@
 #define		CLK_CTRL_LRCLK_SKEW_I2S		(1u << 8)	// one bit before the MSB
 #define		CLK_CTRL_LRCLK_INVERT		(1u << 7)
 #define		CLK_CTRL_AOCLK_INVERT		(1u << 6)
+#define		CLK_CTRL_SPDIF_DIV_MASK		(3u << 4)
+#define		CLK_CTRL_SPDIF_DIV_2		(1u << 4)
+#define		CLK_CTRL_SPDIF_DIV_ENABLE	(1u << 1)
 #define		CLK_CTRL_I2S_DIV_ENABLE		(1u << 0)
 #define AIU_CLK_CTRL_MORE			(0x19 * 4)
 #define		CLK_CTRL_MORE_HDMI_AOCLKX2	(1u << 6)
@@ -110,6 +133,13 @@
 #define AIU_HDMI_CLK_DATA_CTRL		(0x2a * 4)
 #define		HDMI_DATA_AIU_I2S			(2u << 4)
 #define		HDMI_CLK_AIU				(2u << 0)
+#define AIU_ACODEC_CTRL				(0x2c * 4)		// 0x152c on page 418
+#define		ACODEC_DATA_ENABLE			(1u << 15)
+#define		ACODEC_DATA_I2S				(1u << 6)
+#define		ACODEC_CLK_I2S				(1u << 4)
+#define		ACODEC_DATA_DELAY			(2u << 2)
+#define AIU_958_CHSTAT_R0			(0x30 * 4)
+#define AIU_958_CHSTAT_R1			(0x31 * 4)
 #define AIU_MEM_I2S_START_PTR		(0x60 * 4)
 #define AIU_MEM_I2S_RD_PTR			(0x61 * 4)
 #define AIU_MEM_I2S_END_PTR			(0x62 * 4)
@@ -121,29 +151,51 @@
 #define		MEM_I2S_EMPTY_ENABLE		(1u << 2)
 #define		MEM_I2S_FILL_ENABLE			(1u << 1)
 #define		MEM_I2S_INIT				(1u << 0)
+#define AIU_MEM_958_START_PTR		(0x65 * 4)
+#define AIU_MEM_958_RD_PTR			(0x66 * 4)
+#define AIU_MEM_958_END_PTR			(0x67 * 4)
+#define AIU_MEM_958_MASKS			(0x68 * 4)
+#define		MEM_958_MASKS_ALL			0xffffu
+#define AIU_MEM_958_CONTROL			(0x69 * 4)
+#define		MEM_958_FETCHING			(1u << 10)
+#define		MEM_958_LINEAR				(1u << 8)
+#define		MEM_958_16_BIT				(1u << 7)
+#define		MEM_958_SHOW_DDR_POINTER	(1u << 6)
+#define		MEM_958_EMPTY_ENABLE		(1u << 2)
+#define		MEM_958_FILL_ENABLE			(1u << 1)
+#define		MEM_958_INIT				(1u << 0)
 #define AIU_MEM_I2S_BUF_CNTL		(0x76 * 4)
 #define		MEM_I2S_BUF_INIT			(1u << 0)
+#define AIU_MEM_958_BUF_CNTL		(0x7f * 4)
+#define		MEM_958_BUF_INIT			(1u << 0)
 
-// The AIU reads in blocks of this size, and the end pointer names the last.
+// The end pointers name the last block, which has this size for I2S, and the
+// last byte for SPDIF.
 #define AIU_BLOCK_SIZE				256
 
 // Clock controller ("HIU"), pages 60 - 77
 #define HIU_BASE					0xc883c000
 #define HIU_SIZE					0x1000
+#define HHI_GCLK_MPEG0				(0x50 * 4)
+#define		GCLK_MPEG0_ACODEC			(1u << 28)
 #define HHI_GCLK_MPEG1				(0x51 * 4)
 #define		GCLK_MPEG1_AIU				((1u << 15)	/* top level */ \
 										| (1u << 12)	/* mixer registers */ \
 										| (1u << 8)		/* I2S output */ \
+										| (1u << 7)		/* SPDIF output */ \
 										| (1u << 6))	/* glue */
 #define HHI_GCLK_MPEG2				(0x52 * 4)
 #define		GCLK_MPEG2_AIU_PCLK			(1u << 10)
 #define		GCLK_MPEG2_HDMI_PCLK		(1u << 4)
 #define HHI_GCLK_OTHER				(0x54 * 4)
-#define		GCLK_OTHER_AOCLK			(1u << 14)
+#define		GCLK_OTHER_AIU				((1u << 16)	/* SPDIF */ \
+										| (1u << 14))	/* I2S bit clock */
 #define HHI_AUD_CLK_CNTL			(0x5e * 4)
 #define		AUD_CLK_AMCLK_MASK			0x7ffu
 #define		AUD_CLK_AMCLK_MP0			(1u << 9)
 #define		AUD_CLK_AMCLK_ENABLE		(1u << 8)	// divides by n + 1
+#define HHI_AUD_CLK_CNTL2			(0x64 * 4)
+#define		AUD_CLK2_SPDIF_OWN_DIVIDER	(1u << 27)	// else AMCLK
 #define HHI_HDMI_CLK_CNTL			(0x73 * 4)
 #define		HDMI_CLK_SYS_ENABLE			(1u << 8)
 #define HHI_MPLL_CNTL5				(0xa4 * 4)
@@ -153,9 +205,39 @@
 #define		MPLL_MP0_SDM_ENABLE			(1u << 15)
 #define		MPLL_MP0_ENABLE				(1u << 14)
 
-// Reset controller, page 85: writing a bit pulses that reset
-#define RESET0_REGISTER				0xc1104404
+// Reset controller, pages 85 - 86: writing a bit pulses that reset
+#define RESET_BASE					0xc1104400
+#define RESET_SIZE					0x20
+#define RESET0_REGISTER				0x04
 #define		RESET0_AIU					(1u << 6)
+#define RESET3_REGISTER				0x10
+#define		RESET3_ACODEC				(1u << 8)
+
+// Pins, pages 90 - 95
+#define PERIPHS_BASE				0xc8834400
+#define PERIPHS_SIZE				0x100
+#define PERIPHS_GPIOH_OEN			(0x0f * 4)		// low: output
+#define PERIPHS_GPIOH_OUT			(0x10 * 4)
+#define		GPIOH_5_AMPLIFIER			(1u << 25)	// high: on
+#define PERIPHS_PIN_MUX_6			(0x32 * 4)
+#define		PIN_MUX_6_SPDIF_OUT			(1u << 28)	// on GPIOH_4
+#define		PIN_MUX_6_SPDIF_IN			(1u << 27)
+
+// The DAC, a T9015: address from page 43, the rest is from Linux
+#define ACODEC_BASE					0xc8832000
+#define ACODEC_SIZE					0x14
+#define ACODEC_BLOCK_ENABLE			0x00
+#define		ACODEC_VMID_ENABLE			(1u << 15)
+#define		ACODEC_VMID_FAST			(1u << 14)
+#define		ACODEC_BIAS_ENABLE			(1u << 13)
+#define		ACODEC_REFP_ENABLE			(1u << 12)
+#define		ACODEC_DACS_ENABLE			(3u << 4)
+#define		ACODEC_LINE_OUTS_ENABLE		(0xfu << 0)	// left and right, + and -
+#define ACODEC_VOLUME				0x08
+#define		ACODEC_VOLUME_0_DB			0xffff0000u
+#define		ACODEC_VOLUME_MUTE			(1u << 15)
+#define ACODEC_LINE_OUT_CONFIG		0x0c
+#define		ACODEC_LINE_OUT_POLARITY	0x1111u
 
 // HDMI transmitter, pages 340 - 343: an address and a data port each for
 // Amlogic's wrapper and for the DesignWare block
@@ -193,7 +275,8 @@
 #define HDMI_MC_SWRSTZ				0x4002
 #define		MC_SWRSTZ_I2S				(1u << 3)	// active low
 
-// MP0 / 8 = 256 fs, / 4 = bit clock of 64 fs, / 64 = fs
+// MP0 / 8 = 256 fs, / 4 = bit clock of 64 fs, / 64 = fs. SPDIF takes 256 fs
+// / 2 = 128 fs, two clocks for each of the 64 bits of a frame.
 #define SAMPLE_RATE					48000
 #define AMCLK_DIVIDER				8
 #define I2S_DIVIDER					4
@@ -219,8 +302,12 @@ struct aiu_driver {
 	device_node*			node;
 	area_id					registerArea;
 	addr_t					registers;
+	area_id					hiuArea;
+	addr_t					hiu;
 	area_id					hdmiArea;
 	addr_t					hdmi;
+	area_id					acodecArea;
+	addr_t					acodec;
 	area_id					bufferArea;
 	uint8*					buffer;
 	phys_addr_t				bufferPhysical;
@@ -230,6 +317,7 @@ struct aiu_driver {
 	mutex					lock;
 	int32					openCount;
 	bool					running;
+	bool					hdmiRunning;
 
 	int64					position;		// frames since the start
 	bigtime_t				positionTime;
@@ -311,10 +399,25 @@ hdmi_write(aiu_driver* driver, uint32 block, uint32 reg, uint32 value)
 
 /*!	Sets the transmitter up for the running I2S signal. As NetBSD's
 	dwhdmi_audio_init(), plus the reset of the audio FIFO.
+
+	Leaves it alone if the firmware did not start it, as reading a block
+	without its bus clock may hang the CPU, or if the display takes only DVI.
 */
 static void
 hdmi_audio_start(aiu_driver* driver)
 {
+	if ((read32(driver->hiu + HHI_GCLK_MPEG2) & GCLK_MPEG2_HDMI_PCLK) == 0
+		|| (read32(driver->hiu + HHI_HDMI_CLK_CNTL) & HDMI_CLK_SYS_ENABLE)
+			== 0) {
+		INFO("no sound over HDMI, the firmware did not start it\n");
+		return;
+	}
+	if ((hdmi_read(driver, HDMITX_DWC, HDMI_FC_INVIDCONF)
+			& FC_INVIDCONF_HDMI_MODE) == 0) {
+		INFO("no sound over HDMI, the display is set up as DVI\n");
+		return;
+	}
+
 	hdmi_write(driver, HDMITX_TOP, HDMITX_TOP_CLK_CNTL,
 		hdmi_read(driver, HDMITX_TOP, HDMITX_TOP_CLK_CNTL)
 			| TOP_CLK_I2S_ENABLE);
@@ -344,49 +447,84 @@ hdmi_audio_start(aiu_driver* driver)
 
 	hdmi_write(driver, HDMITX_DWC, HDMI_MC_CLKDIS,
 		hdmi_read(driver, HDMITX_DWC, HDMI_MC_CLKDIS) & ~MC_CLKDIS_AUDIO);
+	driver->hdmiRunning = true;
 }
 
 
 static void
 hdmi_audio_stop(aiu_driver* driver)
 {
+	if (!driver->hdmiRunning)
+		return;
+
 	hdmi_write(driver, HDMITX_DWC, HDMI_MC_CLKDIS,
 		hdmi_read(driver, HDMITX_DWC, HDMI_MC_CLKDIS) | MC_CLKDIS_AUDIO);
+	driver->hdmiRunning = false;
+}
+
+
+//	#pragma mark - analog output and pins
+
+
+/*!	Powers the DAC up, muted, then the amplifier behind it, and gives SPDIF its
+	pin.
+*/
+static status_t
+enable_outputs(aiu_driver* driver)
+{
+	addr_t periphs;
+	AreaDeleter periphsArea(map_registers(PERIPHS_BASE, PERIPHS_SIZE,
+		&periphs));
+	if (!periphsArea.IsSet())
+		return periphsArea.Get();
+
+	write32(driver->acodec + ACODEC_VOLUME,
+		ACODEC_VOLUME_0_DB | ACODEC_VOLUME_MUTE);
+	write32(driver->acodec + ACODEC_LINE_OUT_CONFIG, ACODEC_LINE_OUT_POLARITY);
+
+	// The reference voltage must be there before the outputs are, or they
+	// pop. Linux gives it 200 ms in the fast mode.
+	uint32 enable = ACODEC_VMID_ENABLE | ACODEC_REFP_ENABLE;
+	write32(driver->acodec + ACODEC_BLOCK_ENABLE, enable | ACODEC_VMID_FAST);
+	snooze(200000);
+	write32(driver->acodec + ACODEC_BLOCK_ENABLE, enable | ACODEC_BIAS_ENABLE
+		| ACODEC_DACS_ENABLE | ACODEC_LINE_OUTS_ENABLE);
+
+	update32(periphs + PERIPHS_GPIOH_OUT, 0, GPIOH_5_AMPLIFIER);
+	update32(periphs + PERIPHS_GPIOH_OEN, GPIOH_5_AMPLIFIER, 0);
+
+	update32(periphs + PERIPHS_PIN_MUX_6, PIN_MUX_6_SPDIF_IN,
+		PIN_MUX_6_SPDIF_OUT);
+	return B_OK;
 }
 
 
 //	#pragma mark - AIU
 
 
-/*!	Turns on the clocks of the AIU, makes AMCLK from MP0, and resets the AIU.
-	Fails if the firmware did not start the HDMI transmitter: reading a block
-	without its bus clock may hang the CPU.
+/*!	Turns on the clocks of the AIU and the DAC, makes AMCLK from MP0, and
+	resets both.
 
-	shortcut: the clock registers are shared and changed without a lock. The
-	SD driver changes others of them; a clock driver is needed once two
-	drivers change the same one.
+	shortcut: the clock and pin registers are shared and changed without a
+	lock. The SD driver changes others of them; a clock and a pin driver are
+	needed once two drivers change the same one.
 */
 static status_t
-enable_clocks()
+enable_clocks(addr_t hiu)
 {
-	addr_t hiu;
-	AreaDeleter hiuArea(map_registers(HIU_BASE, HIU_SIZE, &hiu));
-	if (!hiuArea.IsSet())
-		return hiuArea.Get();
+	addr_t reset;
+	AreaDeleter resetArea(map_registers(RESET_BASE, RESET_SIZE, &reset));
+	if (!resetArea.IsSet())
+		return resetArea.Get();
 
-	if ((read32(hiu + HHI_GCLK_MPEG2) & GCLK_MPEG2_HDMI_PCLK) == 0
-		|| (read32(hiu + HHI_HDMI_CLK_CNTL) & HDMI_CLK_SYS_ENABLE) == 0) {
-		ERROR("HDMI is not started by the firmware\n");
-		return B_DEV_NOT_READY;
-	}
-
+	update32(hiu + HHI_GCLK_MPEG0, 0, GCLK_MPEG0_ACODEC);
 	update32(hiu + HHI_GCLK_MPEG1, 0, GCLK_MPEG1_AIU);
 	update32(hiu + HHI_GCLK_MPEG2, 0, GCLK_MPEG2_AIU_PCLK);
-	update32(hiu + HHI_GCLK_OTHER, 0, GCLK_OTHER_AOCLK);
+	update32(hiu + HHI_GCLK_OTHER, 0, GCLK_OTHER_AIU);
 
 	// MP0 divides the fixed PLL by N + SDM / 2^14 (bits 24:16 and 13:0).
-	// Besides AMCLK only SPDIF, PCM, PDM and the test clock can use it (page
-	// 60), and no driver does.
+	// Besides AMCLK only PCM, PDM and the test clock can use it (page 60), and
+	// no driver does. SPDIF runs from AMCLK here, to stay in step with I2S.
 	uint64 parent = 2000000000;
 	if ((read32(hiu + HHI_MPLL_CNTL5) & MPLL_CNTL5_MP_OD) != 0)
 		parent /= 2;
@@ -400,16 +538,47 @@ enable_clocks()
 		// to settle, page 71
 	uint32 amclk = AUD_CLK_AMCLK_MP0 | (AMCLK_DIVIDER - 1);
 	update32(hiu + HHI_AUD_CLK_CNTL, AUD_CLK_AMCLK_MASK, amclk);
+	update32(hiu + HHI_AUD_CLK_CNTL2, AUD_CLK2_SPDIF_OWN_DIVIDER, 0);
 	update32(hiu + HHI_AUD_CLK_CNTL, 0, AUD_CLK_AMCLK_ENABLE);
 
-	addr_t reset;
-	AreaDeleter resetArea(map_registers(RESET0_REGISTER, sizeof(uint32),
-		&reset));
-	if (!resetArea.IsSet())
-		return resetArea.Get();
-	write32(reset, RESET0_AIU);
+	write32(reset + RESET0_REGISTER, RESET0_AIU);
+	write32(reset + RESET3_REGISTER, RESET3_ACODEC);
 	snooze(10);
 	return B_OK;
+}
+
+
+/*!	Sets SPDIF up for the ring, with its clock off. */
+static void
+spdif_prepare(aiu_driver* driver)
+{
+	addr_t regs = driver->registers;
+
+	update32(regs + AIU_CLK_CTRL, CLK_CTRL_SPDIF_DIV_ENABLE
+		| CLK_CTRL_SPDIF_DIV_MASK, CLK_CTRL_SPDIF_DIV_2);
+	update32(regs + AIU_958_CTRL, 0, SPDIF_CTRL_HOLD);
+	write32(regs + AIU_958_DCU_FF_CTRL, 0);
+	write32(regs + AIU_958_MISC, SPDIF_MISC_16_BIT | SPDIF_MISC_16_BIT_HIGH);
+
+	// Channel status, IEC 60958-3: consumer, PCM, copying allowed (bit 2),
+	// 48 kHz (bit 25). Bit 0 is the first one sent.
+	write32(regs + AIU_958_CHSTAT_L0, 1 << 2);
+	write32(regs + AIU_958_CHSTAT_R0, 1 << 2);
+	write32(regs + AIU_958_CHSTAT_L1, 1 << (25 - 16));
+	write32(regs + AIU_958_CHSTAT_R1, 1 << (25 - 16));
+
+	write32(regs + AIU_MEM_958_START_PTR, driver->bufferPhysical);
+	write32(regs + AIU_MEM_958_RD_PTR, driver->bufferPhysical);
+	write32(regs + AIU_MEM_958_END_PTR,
+		driver->bufferPhysical + PLAYBACK_RING_SIZE - 1);
+	write32(regs + AIU_MEM_958_MASKS, MEM_958_MASKS_ALL);
+
+	uint32 control = MEM_958_LINEAR | MEM_958_16_BIT
+		| MEM_958_SHOW_DDR_POINTER;
+	write32(regs + AIU_MEM_958_CONTROL, control | MEM_958_INIT);
+	write32(regs + AIU_MEM_958_CONTROL, control);
+	update32(regs + AIU_MEM_958_BUF_CNTL, 0, MEM_958_BUF_INIT);
+	update32(regs + AIU_MEM_958_BUF_CNTL, MEM_958_BUF_INIT, 0);
 }
 
 
@@ -436,6 +605,8 @@ playback_start(aiu_driver* driver)
 		CLK_CTRL_LRCLK_SKEW_MASK | CLK_CTRL_AOCLK_INVERT,
 		CLK_CTRL_LRCLK_SKEW_I2S | CLK_CTRL_LRCLK_INVERT);
 	write32(regs + AIU_HDMI_CLK_DATA_CTRL, HDMI_DATA_AIU_I2S | HDMI_CLK_AIU);
+	write32(regs + AIU_ACODEC_CTRL, ACODEC_DATA_ENABLE | ACODEC_DATA_I2S
+		| ACODEC_CLK_I2S | ACODEC_DATA_DELAY);
 
 	// the ring
 	write32(regs + AIU_MEM_I2S_START_PTR, driver->bufferPhysical);
@@ -450,10 +621,18 @@ playback_start(aiu_driver* driver)
 	update32(regs + AIU_MEM_I2S_CONTROL, MEM_I2S_INIT, 0);
 	update32(regs + AIU_MEM_I2S_BUF_CNTL, 0, MEM_I2S_BUF_INIT);
 	update32(regs + AIU_MEM_I2S_BUF_CNTL, MEM_I2S_BUF_INIT, 0);
+	spdif_prepare(driver);
 
 	// The transmitter's audio part is reset with the I2S clocks running.
-	update32(regs + AIU_CLK_CTRL, 0, CLK_CTRL_I2S_DIV_ENABLE);
+	update32(regs + AIU_CLK_CTRL, 0,
+		CLK_CTRL_I2S_DIV_ENABLE | CLK_CTRL_SPDIF_DIV_ENABLE);
 	hdmi_audio_start(driver);
+	write32(driver->acodec + ACODEC_VOLUME, ACODEC_VOLUME_0_DB);
+
+	update32(regs + AIU_MEM_958_CONTROL, 0,
+		MEM_958_FILL_ENABLE | MEM_958_EMPTY_ENABLE);
+	update32(regs + AIU_958_DCU_FF_CTRL, 0, SPDIF_FIFO_ENABLE);
+	update32(regs + AIU_958_CTRL, SPDIF_CTRL_HOLD, 0);
 
 	write32(regs + AIU_RST_SOFT, RST_SOFT_I2S_FAST);
 	read32(regs + AIU_I2S_SYNC);
@@ -476,32 +655,49 @@ playback_stop(aiu_driver* driver)
 
 	addr_t regs = driver->registers;
 	hdmi_audio_stop(driver);
+	write32(driver->acodec + ACODEC_VOLUME,
+		ACODEC_VOLUME_0_DB | ACODEC_VOLUME_MUTE);
+	update32(regs + AIU_958_CTRL, 0, SPDIF_CTRL_HOLD);
+	update32(regs + AIU_958_DCU_FF_CTRL, SPDIF_FIFO_ENABLE, 0);
+	update32(regs + AIU_MEM_958_CONTROL,
+		MEM_958_FILL_ENABLE | MEM_958_EMPTY_ENABLE, 0);
 	update32(regs + AIU_MEM_I2S_CONTROL,
 		MEM_I2S_FILL_ENABLE | MEM_I2S_EMPTY_ENABLE, 0);
 
 	// The ring may be freed next: let a started read finish.
 	bigtime_t deadline = system_time() + 10000;
-	while ((read32(regs + AIU_MEM_I2S_CONTROL) & MEM_I2S_BUSY) != 0) {
+	while ((read32(regs + AIU_MEM_I2S_CONTROL) & MEM_I2S_BUSY) != 0
+		|| (read32(regs + AIU_MEM_958_CONTROL) & MEM_958_FETCHING) != 0) {
 		if (system_time() > deadline) {
 			ERROR("the AIU does not stop reading\n");
 			break;
 		}
 		snooze(50);
 	}
-	update32(regs + AIU_CLK_CTRL, CLK_CTRL_I2S_DIV_ENABLE, 0);
+	update32(regs + AIU_CLK_CTRL,
+		CLK_CTRL_I2S_DIV_ENABLE | CLK_CTRL_SPDIF_DIV_ENABLE, 0);
 
 	driver->running = false;
 	INFO("playback stopped after %" B_PRId64 " frames\n", driver->position);
 }
 
 
-/*!	Brings \c position up to date with the AIU's read pointer. */
+/*!	Brings \c position up to date with the AIU's read pointers. */
 static void
 update_position(aiu_driver* driver)
 {
 	uint32 offset = read32(driver->registers + AIU_MEM_I2S_RD_PTR)
 		- (uint32)driver->bufferPhysical;
 	bigtime_t now = system_time();
+
+	// SPDIF may read a bit behind I2S, as its FIFO is another one. A buffer is
+	// free when both are done with it. If SPDIF is far off it does not work,
+	// which must not stop the rest.
+	uint32 behind = (offset + (uint32)driver->bufferPhysical
+		- read32(driver->registers + AIU_MEM_958_RD_PTR)) % PLAYBACK_RING_SIZE;
+	if (behind < PLAYBACK_BUFFER_SIZE / 2)
+		offset = (offset - behind) % PLAYBACK_RING_SIZE;
+
 	int64 advance = (offset / PLAYBACK_FRAME_SIZE + PLAYBACK_RING_FRAMES
 		- driver->position % PLAYBACK_RING_FRAMES) % PLAYBACK_RING_FRAMES;
 	if (advance == 0)
@@ -529,7 +725,7 @@ get_description(aiu_driver* driver, multi_description* data)
 	data->interface_version = B_CURRENT_INTERFACE_VERSION;
 	data->interface_minimum = B_CURRENT_INTERFACE_VERSION;
 
-	strlcpy(data->friendly_name, "HDMI (Amlogic AIU)",
+	strlcpy(data->friendly_name, "HDMI, AV, SPDIF (Amlogic AIU)",
 		sizeof(data->friendly_name));
 	strlcpy(data->vendor_info, "Renku", sizeof(data->vendor_info));
 
@@ -592,7 +788,7 @@ set_global_format(aiu_driver* driver, multi_format_info* data)
 static status_t
 list_mix_controls(aiu_driver* driver, multi_mix_control_info* data)
 {
-	// HDMI has no gain control; the system mixer sets the volume.
+	// HDMI and SPDIF have no gain control; the system mixer sets the volume.
 	data->control_count = 0;
 	return B_OK;
 }
@@ -747,11 +943,16 @@ unmap_hardware(aiu_driver* driver)
 {
 	if (driver->bufferArea >= 0)
 		delete_area(driver->bufferArea);
+	if (driver->acodecArea >= 0)
+		delete_area(driver->acodecArea);
 	if (driver->hdmiArea >= 0)
 		delete_area(driver->hdmiArea);
+	if (driver->hiuArea >= 0)
+		delete_area(driver->hiuArea);
 	if (driver->registerArea >= 0)
 		delete_area(driver->registerArea);
-	driver->bufferArea = driver->hdmiArea = driver->registerArea = -1;
+	driver->bufferArea = driver->acodecArea = driver->hdmiArea
+		= driver->hiuArea = driver->registerArea = -1;
 }
 
 
@@ -804,25 +1005,26 @@ map_hardware(aiu_driver* driver)
 	if (status != B_OK)
 		return status;
 
-	status = enable_clocks();
-	if (status != B_OK)
-		return status;
-
 	driver->registerArea = map_registers(regs, regsLength, &driver->registers);
 	if (driver->registerArea < 0)
 		return driver->registerArea;
+	driver->hiuArea = map_registers(HIU_BASE, HIU_SIZE, &driver->hiu);
+	if (driver->hiuArea < 0)
+		return driver->hiuArea;
 	driver->hdmiArea = map_registers(HDMITX_BASE, HDMITX_SIZE, &driver->hdmi);
 	if (driver->hdmiArea < 0)
 		return driver->hdmiArea;
+	driver->acodecArea = map_registers(ACODEC_BASE, ACODEC_SIZE,
+		&driver->acodec);
+	if (driver->acodecArea < 0)
+		return driver->acodecArea;
 
-	// The firmware asks the display whether it takes HDMI or only DVI.
-	if ((hdmi_read(driver, HDMITX_DWC, HDMI_FC_INVIDCONF)
-			& FC_INVIDCONF_HDMI_MODE) == 0) {
-		ERROR("the firmware set up the display as DVI, which has no audio\n");
-		return B_DEV_NOT_READY;
-	}
-
-	return create_ring(driver);
+	status = create_ring(driver);
+	if (status == B_OK)
+		status = enable_clocks(driver->hiu);
+	if (status == B_OK)
+		status = enable_outputs(driver);
+	return status;
 }
 
 
@@ -943,7 +1145,7 @@ aiu_register_device(device_node* node)
 {
 	device_attr attrs[] = {
 		{ B_DEVICE_PRETTY_NAME, B_STRING_TYPE,
-			{ .string = "Amlogic HDMI audio" }},
+			{ .string = "Amlogic audio" }},
 		{ NULL }
 	};
 
@@ -960,7 +1162,8 @@ aiu_init_driver(device_node* node, void** _driverCookie)
 		return B_NO_MEMORY;
 	memset(driver, 0, sizeof(*driver));
 	driver->node = node;
-	driver->registerArea = driver->hdmiArea = driver->bufferArea = -1;
+	driver->registerArea = driver->hiuArea = driver->hdmiArea
+		= driver->acodecArea = driver->bufferArea = -1;
 	mutex_init(&driver->lock, "meson_aiu");
 
 	*_driverCookie = driver;
