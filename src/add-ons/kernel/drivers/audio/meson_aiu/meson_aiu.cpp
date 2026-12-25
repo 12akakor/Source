@@ -50,8 +50,9 @@
 	bit clock skew, the data delay for the DAC) was checked against Linux's
 	sound/soc/meson/aiu*.c.
 
-	The video side belongs to the boot firmware, which chose the mode and
-	started the transmitter. Only its audio part is touched here.
+	The video side belongs to the boot firmware, which started the
+	transmitter, and to the meson_display driver. Only the audio part is
+	touched here, through the module both drivers share.
 
 	The AIU's interrupt is a pulse, and the kernel sets up all inputs of the
 	GICv2 as level sensitive, which loses pulses. It is not needed either:
@@ -77,6 +78,7 @@
 #include <vm/vm.h>
 
 #include <hmulti_audio.h>
+#include <meson_hdmitx.h>
 
 #include <algorithm>
 #include <new>
@@ -186,7 +188,6 @@
 										| (1u << 6))	/* glue */
 #define HHI_GCLK_MPEG2				(0x52 * 4)
 #define		GCLK_MPEG2_AIU_PCLK			(1u << 10)
-#define		GCLK_MPEG2_HDMI_PCLK		(1u << 4)
 #define HHI_GCLK_OTHER				(0x54 * 4)
 #define		GCLK_OTHER_AIU				((1u << 16)	/* SPDIF */ \
 										| (1u << 14))	/* I2S bit clock */
@@ -196,8 +197,6 @@
 #define		AUD_CLK_AMCLK_ENABLE		(1u << 8)	// divides by n + 1
 #define HHI_AUD_CLK_CNTL2			(0x64 * 4)
 #define		AUD_CLK2_SPDIF_OWN_DIVIDER	(1u << 27)	// else AMCLK
-#define HHI_HDMI_CLK_CNTL			(0x73 * 4)
-#define		HDMI_CLK_SYS_ENABLE			(1u << 8)
 #define HHI_MPLL_CNTL5				(0xa4 * 4)
 #define		MPLL_CNTL5_MP_OD			(1u << 12)
 #define HHI_MPLL_CNTL7				(0xa6 * 4)		// MP0
@@ -239,12 +238,7 @@
 #define ACODEC_LINE_OUT_CONFIG		0x0c
 #define		ACODEC_LINE_OUT_POLARITY	0x1111u
 
-// HDMI transmitter, pages 340 - 343: an address and a data port each for
-// Amlogic's wrapper and for the DesignWare block
-#define HDMITX_BASE					0xc883a000
-#define HDMITX_SIZE					0x20
-#define HDMITX_TOP					0x00
-#define HDMITX_DWC					0x10
+// Amlogic's wrapper of the HDMI transmitter, pages 340 - 343
 #define HDMITX_TOP_CLK_CNTL			0x001
 #define		TOP_CLK_I2S_ENABLE			(1u << 3)
 
@@ -304,8 +298,6 @@ struct aiu_driver {
 	addr_t					registers;
 	area_id					hiuArea;
 	addr_t					hiu;
-	area_id					hdmiArea;
-	addr_t					hdmi;
 	area_id					acodecArea;
 	addr_t					acodec;
 	area_id					bufferArea;
@@ -317,7 +309,7 @@ struct aiu_driver {
 	mutex					lock;
 	int32					openCount;
 	bool					running;
-	bool					hdmiRunning;
+	meson_hdmitx_module_info* hdmi;			// while it plays sound
 
 	int64					position;		// frames since the start
 	bigtime_t				positionTime;
@@ -368,98 +360,66 @@ map_registers(phys_addr_t base, size_t size, addr_t* _address)
 //	#pragma mark - HDMI
 
 
-/*!	Selects a register for the data port. The address is written and the data
-	read twice, as Linux and U-Boot do on this SoC; the datasheet does not
-	say why.
-*/
-static inline addr_t
-hdmi_select(aiu_driver* driver, uint32 block, uint32 reg)
-{
-	write32(driver->hdmi + block, reg);
-	write32(driver->hdmi + block, reg);
-	return driver->hdmi + block + 4;
-}
-
-
-static inline uint32
-hdmi_read(aiu_driver* driver, uint32 block, uint32 reg)
-{
-	addr_t data = hdmi_select(driver, block, reg);
-	read32(data);
-	return read32(data);
-}
-
-
-static inline void
-hdmi_write(aiu_driver* driver, uint32 block, uint32 reg, uint32 value)
-{
-	write32(hdmi_select(driver, block, reg), value);
-}
-
-
 /*!	Sets the transmitter up for the running I2S signal. As NetBSD's
 	dwhdmi_audio_init(), plus the reset of the audio FIFO.
 
-	Leaves it alone if the firmware did not start it, as reading a block
-	without its bus clock may hang the CPU, or if the display takes only DVI.
+	Leaves it alone if the firmware did not start it, for which the module
+	does not load, or if the display takes only DVI.
 */
 static void
 hdmi_audio_start(aiu_driver* driver)
 {
-	if ((read32(driver->hiu + HHI_GCLK_MPEG2) & GCLK_MPEG2_HDMI_PCLK) == 0
-		|| (read32(driver->hiu + HHI_HDMI_CLK_CNTL) & HDMI_CLK_SYS_ENABLE)
-			== 0) {
-		INFO("no sound over HDMI, the firmware did not start it\n");
+	meson_hdmitx_module_info* hdmi;
+	if (get_module(MESON_HDMITX_MODULE_NAME, (module_info**)&hdmi) != B_OK) {
+		INFO("no sound over HDMI, the transmitter is not available\n");
 		return;
 	}
-	if ((hdmi_read(driver, HDMITX_DWC, HDMI_FC_INVIDCONF)
+	if ((hdmi->read(MESON_HDMITX_DWC, HDMI_FC_INVIDCONF)
 			& FC_INVIDCONF_HDMI_MODE) == 0) {
 		INFO("no sound over HDMI, the display is set up as DVI\n");
+		put_module(MESON_HDMITX_MODULE_NAME);
 		return;
 	}
 
-	hdmi_write(driver, HDMITX_TOP, HDMITX_TOP_CLK_CNTL,
-		hdmi_read(driver, HDMITX_TOP, HDMITX_TOP_CLK_CNTL)
-			| TOP_CLK_I2S_ENABLE);
+	hdmi->update(MESON_HDMITX_TOP, HDMITX_TOP_CLK_CNTL, 0, TOP_CLK_I2S_ENABLE);
 
-	hdmi_write(driver, HDMITX_DWC, HDMI_AUD_CONF0, AUD_CONF0_FIFO_RESET);
-	hdmi_write(driver, HDMITX_DWC, HDMI_MC_SWRSTZ, 0xff & ~MC_SWRSTZ_I2S);
+	hdmi->write(MESON_HDMITX_DWC, HDMI_AUD_CONF0, AUD_CONF0_FIFO_RESET);
+	hdmi->write(MESON_HDMITX_DWC, HDMI_MC_SWRSTZ, 0xff & ~MC_SWRSTZ_I2S);
 
 	// CTS 0: the transmitter measures it, from the I2S and the TMDS clock.
 	// This way N does not depend on the video mode.
-	hdmi_write(driver, HDMITX_DWC, HDMI_AUD_CTS3, 0);
-	hdmi_write(driver, HDMITX_DWC, HDMI_AUD_CTS2, 0);
-	hdmi_write(driver, HDMITX_DWC, HDMI_AUD_CTS1, 0);
-	hdmi_write(driver, HDMITX_DWC, HDMI_AUD_N3, HDMI_AUDIO_N >> 16);
-	hdmi_write(driver, HDMITX_DWC, HDMI_AUD_N2, (HDMI_AUDIO_N >> 8) & 0xff);
-	hdmi_write(driver, HDMITX_DWC, HDMI_AUD_N1, HDMI_AUDIO_N & 0xff);
+	hdmi->write(MESON_HDMITX_DWC, HDMI_AUD_CTS3, 0);
+	hdmi->write(MESON_HDMITX_DWC, HDMI_AUD_CTS2, 0);
+	hdmi->write(MESON_HDMITX_DWC, HDMI_AUD_CTS1, 0);
+	hdmi->write(MESON_HDMITX_DWC, HDMI_AUD_N3, HDMI_AUDIO_N >> 16);
+	hdmi->write(MESON_HDMITX_DWC, HDMI_AUD_N2, (HDMI_AUDIO_N >> 8) & 0xff);
+	hdmi->write(MESON_HDMITX_DWC, HDMI_AUD_N1, HDMI_AUDIO_N & 0xff);
 
-	hdmi_write(driver, HDMITX_DWC, HDMI_AUD_INPUTCLKFS, AUD_INPUTCLKFS_64);
-	hdmi_write(driver, HDMITX_DWC, HDMI_AUD_CONF0,
+	hdmi->write(MESON_HDMITX_DWC, HDMI_AUD_INPUTCLKFS, AUD_INPUTCLKFS_64);
+	hdmi->write(MESON_HDMITX_DWC, HDMI_AUD_CONF0,
 		AUD_CONF0_I2S_SELECT | AUD_CONF0_I2S_LINE_0);
-	hdmi_write(driver, HDMITX_DWC, HDMI_AUD_CONF1, AUD_CONF1_I2S_16_BIT);
+	hdmi->write(MESON_HDMITX_DWC, HDMI_AUD_CONF1, AUD_CONF1_I2S_16_BIT);
 
-	hdmi_write(driver, HDMITX_DWC, HDMI_FC_AUDICONF0,
+	hdmi->write(MESON_HDMITX_DWC, HDMI_FC_AUDICONF0,
 		FC_AUDICONF0_2_CHANNELS);
-	hdmi_write(driver, HDMITX_DWC, HDMI_FC_AUDICONF1, 0);
-	hdmi_write(driver, HDMITX_DWC, HDMI_FC_AUDICONF2, 0);
-	hdmi_write(driver, HDMITX_DWC, HDMI_FC_AUDICONF3, 0);
+	hdmi->write(MESON_HDMITX_DWC, HDMI_FC_AUDICONF1, 0);
+	hdmi->write(MESON_HDMITX_DWC, HDMI_FC_AUDICONF2, 0);
+	hdmi->write(MESON_HDMITX_DWC, HDMI_FC_AUDICONF3, 0);
 
-	hdmi_write(driver, HDMITX_DWC, HDMI_MC_CLKDIS,
-		hdmi_read(driver, HDMITX_DWC, HDMI_MC_CLKDIS) & ~MC_CLKDIS_AUDIO);
-	driver->hdmiRunning = true;
+	hdmi->update(MESON_HDMITX_DWC, HDMI_MC_CLKDIS, MC_CLKDIS_AUDIO, 0);
+	driver->hdmi = hdmi;
 }
 
 
 static void
 hdmi_audio_stop(aiu_driver* driver)
 {
-	if (!driver->hdmiRunning)
+	if (driver->hdmi == NULL)
 		return;
 
-	hdmi_write(driver, HDMITX_DWC, HDMI_MC_CLKDIS,
-		hdmi_read(driver, HDMITX_DWC, HDMI_MC_CLKDIS) | MC_CLKDIS_AUDIO);
-	driver->hdmiRunning = false;
+	driver->hdmi->update(MESON_HDMITX_DWC, HDMI_MC_CLKDIS, 0, MC_CLKDIS_AUDIO);
+	put_module(MESON_HDMITX_MODULE_NAME);
+	driver->hdmi = NULL;
 }
 
 
@@ -945,14 +905,12 @@ unmap_hardware(aiu_driver* driver)
 		delete_area(driver->bufferArea);
 	if (driver->acodecArea >= 0)
 		delete_area(driver->acodecArea);
-	if (driver->hdmiArea >= 0)
-		delete_area(driver->hdmiArea);
 	if (driver->hiuArea >= 0)
 		delete_area(driver->hiuArea);
 	if (driver->registerArea >= 0)
 		delete_area(driver->registerArea);
-	driver->bufferArea = driver->acodecArea = driver->hdmiArea
-		= driver->hiuArea = driver->registerArea = -1;
+	driver->bufferArea = driver->acodecArea = driver->hiuArea
+		= driver->registerArea = -1;
 }
 
 
@@ -1011,9 +969,6 @@ map_hardware(aiu_driver* driver)
 	driver->hiuArea = map_registers(HIU_BASE, HIU_SIZE, &driver->hiu);
 	if (driver->hiuArea < 0)
 		return driver->hiuArea;
-	driver->hdmiArea = map_registers(HDMITX_BASE, HDMITX_SIZE, &driver->hdmi);
-	if (driver->hdmiArea < 0)
-		return driver->hdmiArea;
 	driver->acodecArea = map_registers(ACODEC_BASE, ACODEC_SIZE,
 		&driver->acodec);
 	if (driver->acodecArea < 0)
@@ -1162,8 +1117,8 @@ aiu_init_driver(device_node* node, void** _driverCookie)
 		return B_NO_MEMORY;
 	memset(driver, 0, sizeof(*driver));
 	driver->node = node;
-	driver->registerArea = driver->hiuArea = driver->hdmiArea
-		= driver->acodecArea = driver->bufferArea = -1;
+	driver->registerArea = driver->hiuArea = driver->acodecArea
+		= driver->bufferArea = -1;
 	mutex_init(&driver->lock, "meson_aiu");
 
 	*_driverCookie = driver;
