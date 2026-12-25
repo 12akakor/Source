@@ -1725,8 +1725,9 @@ int ath10k_wmi_cmd_send_nowait(struct ath10k *ar, struct athp_buf *pbuf,
 
 	memset(skb_cb, 0, sizeof(*skb_cb));
 
+	/* The completion may free pbuf before ath10k_htc_send() returns. */
+	trace_ath10k_wmi_cmd(ar, cmd_id, mbuf_skb_data(pbuf->m), mbuf_skb_len(pbuf->m), 0);
 	ret = ath10k_htc_send(&ar->htc, ar->wmi.eid, pbuf);
-	trace_ath10k_wmi_cmd(ar, cmd_id, mbuf_skb_data(pbuf->m), mbuf_skb_len(pbuf->m), ret);
 
 	if (ret)
 		goto err_pull;
