@@ -62,7 +62,7 @@ AddFilesToHaikuImage home config settings kernel drivers
 # test: EROFS test images, see .github/x270/erofs
 local erofsTestFiles = inline.erofs plain.erofs compact.erofs block512.erofs
 	chunk4k.erofs chunk64k.erofs lz4.erofs speed.erofs corrupt.erofs
-	badsum.erofs truncated.erofs test-erofs.sh ;
+	badsum.erofs rootfile.erofs truncated.erofs test-erofs.sh ;
 SEARCH on <erofs-test>$(erofsTestFiles)
 	= [ FDirName $(HAIKU_TOP) .github x270 erofs out ] ;
 AddFilesToHaikuImage home tests erofs : <erofs-test>$(erofsTestFiles) ;

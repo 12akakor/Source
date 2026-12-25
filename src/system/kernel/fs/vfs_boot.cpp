@@ -541,11 +541,8 @@ dump_teams_for_diag(int32 round)
 						}
 						case THREAD_BLOCK_TYPE_CONDITION_VARIABLE:
 						{
-							char name[5] = "";
-							ConditionVariable::DebugGetType(
-								(ConditionVariable*)thread->wait.object, name,
-								sizeof(name));
-							snprintf(wait, sizeof(wait), "cvar %s %p", name,
+							// DebugGetType() only works in the kernel debugger
+							snprintf(wait, sizeof(wait), "cvar %p",
 								thread->wait.object);
 							break;
 						}

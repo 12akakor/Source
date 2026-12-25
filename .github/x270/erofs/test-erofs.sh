@@ -63,7 +63,7 @@ for image in inline plain compact block512 chunk4k chunk64k; do
 	unmount_image $mnt $device
 done
 
-for image in lz4 badsum; do
+for image in lz4 badsum rootfile; do
 	if device=$(mount_image $image.erofs /tmp/er-no); then
 		echo "FAIL $image is refused"; fail=1
 		unmount_image /tmp/er-no $device
