@@ -38,17 +38,18 @@
 	SoC has three: port A for SDIO (Wi-Fi), port B for the SD card slot, and
 	port C for the eMMC.
 
-	shortcut: only port B is driven. The eMMC holds the vendor's system and
-	its boot loader, so port C stays untouched until the driver has proven
-	itself on SD cards; port A needs SDIO transfers.
+	shortcut: only ports A and B are driven. The eMMC holds the vendor's
+	system and its boot loader, so port C stays untouched until the driver has
+	proven itself on SD cards.
 
 	Commands go through the descriptor registers, one at a time, and the
 	controller moves the data by DMA. As in the Allwinner driver, which the
 	module glue comes from, the operation's memory is copied through one
 	uncached, physically contiguous buffer.
 
-	Pins and card power stay as the boot firmware set them up. The slot is
-	probed once, when the bus comes up. */
+	The pins and the card power of port B stay as the boot firmware set them
+	up. For port A the driver sets the pins and switches the Wi-Fi chip on.
+	A port is probed once, when its bus comes up. */
 
 
 #include <algorithm>
@@ -62,11 +63,18 @@
 
 #include <arch/atomic.h>
 #include <condition_variable.h>
+#include <util/AutoLock.h>
 #include <util/BitUtils.h>
 #include <vm/vm.h>
 
 #include "IOSchedulerSimple.h"
 #include "mmc.h"
+
+extern "C" {
+#include <libfdt_env.h>
+#include <fdt.h>
+#include <libfdt.h>
+};
 
 
 //#define TRACE_MESON_GX_MMC
@@ -85,6 +93,7 @@
 
 // controller registers, S905X Datasheet 32.7
 #define SD_EMMC_CLOCK			0x00
+#define CLOCK_IRQ_SDIO_SLEEP	(1u << 25)	// sees DAT1 with the clock off
 #define CLOCK_CO_PHASE_180		(2u << 8)
 #define CLOCK_SOURCE_XTAL		(0u << 6)
 #define CLOCK_SOURCE_FCLK_DIV2	(1u << 6)
@@ -109,6 +118,7 @@
 #define SD_EMMC_CMD_RSP			0x5c	// bits 31:0, the others follow
 
 // interrupt bits, in the status and the interrupt enable register
+#define INT_CARD				(1u << 15)	// SDIO: the card pulls DAT1 low
 #define INT_END_OF_CHAIN		(1u << 13)
 #define INT_DESC_TIMEOUT		(1u << 12)
 #define INT_RESPONSE_TIMEOUT	(1u << 11)
@@ -141,21 +151,59 @@
 #define RESPONSE_R1B	(RESPONSE_R1 | CMD_CHECK_BUSY)
 #define RESPONSE_R2		(CMD_RESPONSE_IN_REG | CMD_LONG_RESPONSE)
 #define RESPONSE_R3		(CMD_RESPONSE_IN_REG | CMD_NO_RESPONSE_CRC)
+#define RESPONSE_R4		RESPONSE_R3
+#define RESPONSE_R5		RESPONSE_R1
 #define RESPONSE_R6		RESPONSE_R1
 #define RESPONSE_R7		RESPONSE_R1
 
 // The clock controller ("HIU"). HHI_SD_EMMC_CLK_CNTL is in the datasheet, on
-// page 76. The bits of HHI_GCLK_MPEG0 are not: bit 25 is from NetBSD's
+// page 76. The bits of HHI_GCLK_MPEG0 are not: 24 and 25 are from NetBSD's
 // mesongxbb_clkc.c.
 #define HIU_BASE				0xc883c000
 #define HIU_SIZE				0x1000
 #define HHI_GCLK_MPEG0			(0x50 * 4)
+#define GCLK_MPEG0_SD_EMMC_A	(1u << 24)
 #define GCLK_MPEG0_SD_EMMC_B	(1u << 25)
 #define HHI_SD_EMMC_CLK_CNTL	(0x99 * 4)
-#define SD_EMMC_B_CLK_MASK		(0xfffu << 16)
-#define SD_EMMC_B_CLK_ENABLE	(1u << 23)		// source 0, crystal; divide by 1
+#define SD_EMMC_A_CLK_SHIFT		0
+#define SD_EMMC_B_CLK_SHIFT		16
+#define SD_EMMC_CLK_MASK		0xfffu
+#define SD_EMMC_CLK_ENABLE		(1u << 7)	// source 0, crystal; divide by 1
 
+#define HHI_MPLL_CNTL6			(0xa5 * 4)		// S905X Datasheet page 77
+#define MPLL_FCLK_DIV4_ENABLE	(1u << 29)
+
+// Pins of bank GPIOX, S905X Datasheet pages 90, 91, 95 and 96
+#define PERIPHS_BASE			0xc8834000
+#define PERIPHS_SIZE			0x1000
+#define GPIOX_OUTPUT_DISABLE	0x460
+#define GPIOX_OUTPUT			0x464
+#define PERIPHS_PIN_MUX_5		0x4c4
+#define PIN_MUX_5_SDIO			(0x3fu << 26)	// GPIOX_0 to GPIOX_5
+#define PIN_MUX_5_PWM_A			(1u << 25)		// GPIOX_6
+#define PIN_MUX_5_PWM_E			(1u << 15)		// GPIOX_16
+#define GPIOX_PULL_UP			0x4f8
+#define GPIOX_PULL_ENABLE		0x530
+#define GPIOX_SDIO_CLK			(1u << 4)
+#define GPIOX_SDIO_CMD_DATA		0x2fu
+#define GPIOX_WIFI_ENABLE		(1u << 6)
+
+// PWM channel E, S905X Datasheet pages 59 and 518
+#define PWM_EF_BASE				0xc1108000
+#define PWM_EF_SIZE				0x1000
+#define PWM_PWM_E				(0x21b0 * 4 - 0x8000)	// clocks high, low
+#define PWM_MISC_REG_EF			(0x21b2 * 4 - 0x8000)
+#define PWM_E_TWO_TIMERS		(1u << 25)
+#define PWM_E_CLK_MASK			(0xffu << 8 | 3u << 4)
+#define PWM_E_CLK_ENABLE		(1u << 15)
+#define PWM_E_CLK_FCLK_DIV4		(2u << 4)		// 500 MHz, divide by 1
+#define PWM_E_ENABLE			(1u << 0)
+
+static const phys_addr_t kPortABase = 0xd0070000;
 static const phys_addr_t kPortBBase = 0xd0072000;
+
+// GPIOX_6 in the device tree, include/dt-bindings/gpio/meson-gxl-gpio.h
+static const uint32 kWifiEnablePin = 85;
 
 static const uint32 kCrystalRate = 24000000;
 static const uint32 kFclkDiv2Rate = 1000000000;
@@ -171,9 +219,17 @@ static const uint32 kBlockSize = 512;
 // Error bits of an R1 card status
 static const uint32 kR1ErrorMask = 0xfff9a080;
 static const uint32 kR1OutOfRange = 1u << 31;
+// Error bits of an R5 response, SDIO Simplified Specification 3.00, 5.2
+static const uint32 kR5ErrorMask = 0xcb00;
 
 
 device_manager_info* gDeviceManager;
+
+extern void* gFDT;
+
+// for the registers that the ports share
+static mutex sSharedRegistersLock
+	= MUTEX_INITIALIZER("meson_gx_mmc shared registers");
 
 
 struct meson_gx_mmc_device {
@@ -182,6 +238,8 @@ struct meson_gx_mmc_device {
 	uint64			registersSize;
 	uint32			interrupt;
 	uint32			maxFrequency;	// Hz
+
+	bool			IsWifiPort() const { return registers == kPortABase; }
 };
 
 
@@ -204,6 +262,11 @@ public:
 			status_t			ReadData(uint8 command, uint32 argument,
 									void* buffer, size_t length);
 			status_t			SetTiming(int timing, uint32 flags);
+			status_t			TransferIO(uint32 argument, bool isWrite,
+									void* buffer, uint32 blockCount,
+									uint32 blockSize);
+			void				SetCardInterrupt(void (*handler)(void*),
+									void* cookie);
 			void				Terminate();
 
 			int32				HandleInterrupt();
@@ -215,6 +278,7 @@ private:
 									{ *(volatile uint32*)(fRegisters + reg) = value; }
 
 			status_t			_EnableClocks();
+			status_t			_PowerOnWifi();
 			status_t			_AllocateBuffer();
 			void				_Stop();
 			status_t			_Wait(bigtime_t timeout);
@@ -240,6 +304,9 @@ private:
 			area_id				fBufferArea;
 			uint8*				fBuffer;
 			phys_addr_t			fBufferAddress;
+			spinlock			fCardInterruptLock;
+			void				(*fCardInterruptHandler)(void*);
+			void*				fCardInterruptCookie;
 };
 
 
@@ -262,7 +329,10 @@ MesonGxMmcBus::MesonGxMmcBus(const meson_gx_mmc_device& device)
 	fCardType(CARD_TYPE_UNKNOWN),
 	fBufferArea(-1),
 	fBuffer(NULL),
-	fBufferAddress(0)
+	fBufferAddress(0),
+	fCardInterruptLock(B_SPINLOCK_INITIALIZER),
+	fCardInterruptHandler(NULL),
+	fCardInterruptCookie(NULL)
 {
 	fEventCondition.Init(this, "meson_gx_mmc events");
 
@@ -303,12 +373,14 @@ MesonGxMmcBus::MesonGxMmcBus(const meson_gx_mmc_device& device)
 	_Write(SD_EMMC_IRQ_ENABLE, INT_WANTED);
 
 	fStatus = SetClock(400);
+	if (fStatus == B_OK && fDevice.IsWifiPort())
+		fStatus = _PowerOnWifi();
 	if (fStatus != B_OK)
 		return;
 
-	INFO("SD card slot at %#" B_PRIx64 ", interrupt %" B_PRIu32 ", up to %"
-		B_PRIu32 " Hz\n", fDevice.registers, fDevice.interrupt,
-		fDevice.maxFrequency);
+	INFO("%s at %#" B_PRIx64 ", interrupt %" B_PRIu32 ", up to %" B_PRIu32
+		" Hz\n", fDevice.IsWifiPort() ? "Wi-Fi SDIO port" : "SD card slot",
+		fDevice.registers, fDevice.interrupt, fDevice.maxFrequency);
 }
 
 
@@ -329,11 +401,12 @@ MesonGxMmcBus::~MesonGxMmcBus()
 }
 
 
-/*!	Turns on the bus clock of port B and its crystal clock input. The other
+/*!	Turns on the bus clock of the port and its crystal clock input, and for
+	port A the clock that _PowerOnWifi() makes the 32.768 kHz from. The other
 	input, FCLK_DIV2, always runs: the firmware needs it for other blocks.
 
-	shortcut: the registers are shared with other clocks and changed without
-	a lock, which needs a clock driver once a second driver does the same.
+	shortcut: the lock only covers this driver, which needs a clock driver once
+	a second driver changes the same registers.
 */
 status_t
 MesonGxMmcBus::_EnableClocks()
@@ -345,13 +418,89 @@ MesonGxMmcBus::_EnableClocks()
 	if (area < 0)
 		return area;
 
+	uint32 gateBit = GCLK_MPEG0_SD_EMMC_B;
+	uint32 shift = SD_EMMC_B_CLK_SHIFT;
+	if (fDevice.IsWifiPort()) {
+		gateBit = GCLK_MPEG0_SD_EMMC_A;
+		shift = SD_EMMC_A_CLK_SHIFT;
+	}
+
+	MutexLocker locker(sSharedRegistersLock);
 	volatile uint32& gate = hiu[HHI_GCLK_MPEG0 / 4];
 	volatile uint32& clock = hiu[HHI_SD_EMMC_CLK_CNTL / 4];
 	TRACE("firmware gate %#" B_PRIx32 ", clock %#" B_PRIx32 "\n", gate, clock);
-	gate = gate | GCLK_MPEG0_SD_EMMC_B;
-	clock = (clock & ~SD_EMMC_B_CLK_MASK) | SD_EMMC_B_CLK_ENABLE;
+	gate = gate | gateBit;
+	clock = (clock & ~(SD_EMMC_CLK_MASK << shift))
+		| (SD_EMMC_CLK_ENABLE << shift);
+	if (fDevice.IsWifiPort()) {
+		volatile uint32& pll = hiu[HHI_MPLL_CNTL6 / 4];
+		pll = pll | MPLL_FCLK_DIV4_ENABLE;
+	}
 	memory_full_barrier();
+	locker.Unlock();
 	delete_area(area);
+	return B_OK;
+}
+
+
+/*!	Connects the pins of port A, gives the Wi-Fi chip its 32.768 kHz clock and
+	takes it out of reset: the "mmc-pwrseq-simple" node of the P212 reference
+	board, meson_gx_mmc_supports_device() has checked that it is that one.
+
+	shortcut: the pins and the PWM are written directly, which needs GPIO and
+	PWM drivers once a second driver changes the same registers.
+*/
+status_t
+MesonGxMmcBus::_PowerOnWifi()
+{
+	volatile uint32* periphs;
+	area_id periphsArea = map_physical_memory("meson_gx_mmc pins",
+		PERIPHS_BASE, PERIPHS_SIZE, B_ANY_KERNEL_ADDRESS,
+		B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA, (void**)&periphs);
+	if (periphsArea < 0)
+		return periphsArea;
+
+	volatile uint32* pwm;
+	area_id pwmArea = map_physical_memory("meson_gx_mmc PWM", PWM_EF_BASE,
+		PWM_EF_SIZE, B_ANY_KERNEL_ADDRESS,
+		B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA, (void**)&pwm);
+	if (pwmArea < 0) {
+		delete_area(periphsArea);
+		return pwmArea;
+	}
+
+	volatile uint32& outputDisable = periphs[GPIOX_OUTPUT_DISABLE / 4];
+	volatile uint32& output = periphs[GPIOX_OUTPUT / 4];
+	volatile uint32& pinMux = periphs[PERIPHS_PIN_MUX_5 / 4];
+	volatile uint32& pullUp = periphs[GPIOX_PULL_UP / 4];
+	volatile uint32& pullEnable = periphs[GPIOX_PULL_ENABLE / 4];
+	volatile uint32& pwmControl = pwm[PWM_MISC_REG_EF / 4];
+
+	MutexLocker locker(sSharedRegistersLock);
+
+	// off; the level before the direction, so that the pin does not glitch
+	output = output & ~GPIOX_WIFI_ENABLE;
+	outputDisable = outputDisable & ~GPIOX_WIFI_ENABLE;
+	pullUp = pullUp | GPIOX_SDIO_CMD_DATA;
+	pullEnable = (pullEnable & ~GPIOX_SDIO_CLK) | GPIOX_SDIO_CMD_DATA;
+
+	pwm[PWM_PWM_E / 4] = (7630 << 16) | 7629;
+		// 500 MHz / 15259 = 32.768 kHz
+	pwmControl = (pwmControl & ~(PWM_E_CLK_MASK | PWM_E_TWO_TIMERS))
+		| PWM_E_CLK_FCLK_DIV4 | PWM_E_CLK_ENABLE | PWM_E_ENABLE;
+	pinMux = (pinMux & ~PIN_MUX_5_PWM_A) | PIN_MUX_5_SDIO | PIN_MUX_5_PWM_E;
+	memory_full_barrier();
+
+	// The chip has no public data on these times: they are guesses on the
+	// safe side, Linux waits 10 ms after switching it on.
+	snooze(20000);
+	output = output | GPIOX_WIFI_ENABLE;
+	memory_full_barrier();
+	locker.Unlock();
+	snooze(50000);
+
+	delete_area(pwmArea);
+	delete_area(periphsArea);
 	return B_OK;
 }
 
@@ -395,12 +544,16 @@ MesonGxMmcBus::_AllocateBuffer()
 }
 
 
-/*!	Stops what the controller is doing, and forgets what it signalled. */
+/*!	Stops what the controller is doing, and forgets what it signalled, but for
+	a card interrupt that somebody waits for.
+*/
 void
 MesonGxMmcBus::_Stop()
 {
+	uint32 events = fCardInterruptHandler == NULL
+		? INT_ALL : INT_ALL & ~INT_CARD;
 	_Write(SD_EMMC_START, 0);
-	_Write(SD_EMMC_STATUS, INT_ALL);
+	_Write(SD_EMMC_STATUS, events);
 
 	bigtime_t deadline = system_time() + 100000;
 	while ((_Read(SD_EMMC_STATUS) & STATUS_CORE_BUSY) != 0) {
@@ -410,7 +563,7 @@ MesonGxMmcBus::_Stop()
 			break;
 		}
 		snooze(50);
-		_Write(SD_EMMC_STATUS, INT_ALL);
+		_Write(SD_EMMC_STATUS, events);
 	}
 	atomic_set(&fEvents, 0);
 }
@@ -439,7 +592,8 @@ MesonGxMmcBus::SetClock(uint32 kilohertz)
 	_Write(SD_EMMC_CFG, config | CFG_STOP_CLOCK);
 	// The phases NetBSD uses: core clock 180 degrees, the others 0. The
 	// datasheet recommends 180 for the transmit clock as well.
-	_Write(SD_EMMC_CLOCK, CLOCK_CO_PHASE_180 | source | divider);
+	_Write(SD_EMMC_CLOCK, CLOCK_CO_PHASE_180 | source | divider
+		| (fDevice.IsWifiPort() ? CLOCK_IRQ_SDIO_SLEEP : 0));
 	_Write(SD_EMMC_CFG, config & ~CFG_STOP_CLOCK);
 	fClock = sourceRate / divider;
 
@@ -478,7 +632,7 @@ MesonGxMmcBus::_Wait(bigtime_t timeout)
 
 /*!	Sends a command, and moves \a blockCount blocks between the card and the
 	buffer if it has a data phase (CMD_DATA in \a flags). \a blockSize must be
-	a power of two.
+	a power of two, unless it is a single block of at most 512 bytes.
 */
 status_t
 MesonGxMmcBus::_SendCommand(uint8 command, uint32 argument, uint32 flags,
@@ -486,9 +640,14 @@ MesonGxMmcBus::_SendCommand(uint8 command, uint32 argument, uint32 flags,
 {
 	uint32 address = 0;
 	if ((flags & CMD_DATA) != 0) {
-		_Write(SD_EMMC_CFG, (_Read(SD_EMMC_CFG) & ~CFG_BLOCK_LENGTH_MASK)
-			| CFG_BLOCK_LENGTH(log2(blockSize)));
-		flags |= CMD_BLOCK_MODE | (uint32)blockCount;
+		if ((blockSize & (blockSize - 1)) == 0) {
+			_Write(SD_EMMC_CFG, (_Read(SD_EMMC_CFG) & ~CFG_BLOCK_LENGTH_MASK)
+				| CFG_BLOCK_LENGTH(log2(blockSize)));
+			flags |= CMD_BLOCK_MODE | (uint32)blockCount;
+		} else {
+			// without CMD_BLOCK_MODE the length is in bytes
+			flags |= (uint32)blockSize;
+		}
 		address = (uint32)fBufferAddress;
 	}
 
@@ -542,6 +701,14 @@ MesonGxMmcBus::ExecuteCommand(uint8 command, uint32 argument, uint32* response)
 	switch (command) {
 		case GO_IDLE_STATE:
 			flags = RESPONSE_NONE;
+			break;
+
+		case SDIO_IO_SEND_OP_COND:
+			flags = RESPONSE_R4;
+			break;
+
+		case SDIO_IO_RW_DIRECT:
+			flags = RESPONSE_R5;
 			break;
 
 		case SD_APP_CMD:
@@ -742,6 +909,49 @@ MesonGxMmcBus::ReadData(uint8 command, uint32 argument, void* buffer,
 }
 
 
+/*!	SDIO CMD53 with its data phase, see mmc_bus_interface::transfer_io. */
+status_t
+MesonGxMmcBus::TransferIO(uint32 argument, bool isWrite, void* buffer,
+	uint32 blockCount, uint32 blockSize)
+{
+	if (fStatus != B_OK)
+		return fStatus;
+	if (buffer == NULL || blockCount == 0 || blockCount > 511 || blockSize == 0
+		|| blockSize > 512
+		|| (blockCount > 1 && (blockSize & (blockSize - 1)) != 0)
+		|| blockCount * blockSize > MMC_MAX_TRANSFER_SIZE) {
+		return B_BAD_VALUE;
+	}
+
+	size_t length = blockCount * blockSize;
+	if (isWrite)
+		memcpy(fBuffer, buffer, length);
+
+	uint32 response = 0;
+	status_t status = _SendCommand(SDIO_IO_RW_EXTENDED, argument,
+		RESPONSE_R5 | CMD_DATA | (isWrite ? CMD_WRITE : 0), &response,
+		blockCount, blockSize);
+	if (status == B_OK && (response & kR5ErrorMask) != 0)
+		status = B_IO_ERROR;
+	if (status == B_OK && !isWrite) {
+		memory_full_barrier();
+		memcpy(buffer, fBuffer, length);
+	}
+	return status;
+}
+
+
+/*!	See mmc_bus_interface::set_card_interrupt. */
+void
+MesonGxMmcBus::SetCardInterrupt(void (*handler)(void*), void* cookie)
+{
+	InterruptsSpinLocker locker(fCardInterruptLock);
+	fCardInterruptHandler = handler;
+	fCardInterruptCookie = cookie;
+	_Write(SD_EMMC_IRQ_ENABLE, INT_WANTED | (handler != NULL ? INT_CARD : 0));
+}
+
+
 /*!	The card was switched to \a timing by the bus manager: clock it to
 	match. The controller has no DDR or 1.8 V signaling here, so only the
 	legacy and high speed timings are supported.
@@ -803,9 +1013,23 @@ MesonGxMmcBus::Terminate()
 int32
 MesonGxMmcBus::HandleInterrupt()
 {
-	uint32 events = _Read(SD_EMMC_STATUS) & INT_WANTED;
+	uint32 events = _Read(SD_EMMC_STATUS) & _Read(SD_EMMC_IRQ_ENABLE);
 	if (events == 0)
 		return B_UNHANDLED_INTERRUPT;
+
+	if ((events & INT_CARD) != 0) {
+		// The card holds the line until its driver has dealt with it: mask it
+		// until SetCardInterrupt() is called again.
+		SpinLocker locker(fCardInterruptLock);
+		_Write(SD_EMMC_IRQ_ENABLE, INT_WANTED);
+		_Write(SD_EMMC_STATUS, INT_CARD);
+		if (fCardInterruptHandler != NULL)
+			fCardInterruptHandler(fCardInterruptCookie);
+	}
+
+	events &= INT_WANTED;
+	if (events == 0)
+		return B_HANDLED_INTERRUPT;
 
 	// acknowledge
 	_Write(SD_EMMC_STATUS, events);
@@ -818,6 +1042,35 @@ MesonGxMmcBus::HandleInterrupt()
 
 
 //	#pragma mark - driver
+
+
+/*!	Whether the Wi-Fi chip on port A is wired as on the P212 reference board,
+	which _PowerOnWifi() counts on: its reset is GPIOX_6 of a GXL SoC (S905X,
+	S905D). Other SoCs with this controller have other pin registers.
+*/
+static bool
+is_wifi_port_supported(fdt_device_module_info* fdt, fdt_device* device)
+{
+	// The nodes may not be registered yet: look in the device tree itself.
+	int length;
+	const fdt32_t* cells = (const fdt32_t*)fdt->get_prop(device, "mmc-pwrseq",
+		&length);
+	if (cells == NULL || length != 4)
+		return false;
+	int node = fdt_node_offset_by_phandle(gFDT, fdt32_to_cpu(cells[0]));
+	if (node < 0)
+		return false;
+
+	cells = (const fdt32_t*)fdt_getprop(gFDT, node, "reset-gpios", &length);
+	if (cells == NULL || length != 12
+		|| fdt32_to_cpu(cells[1]) != kWifiEnablePin) {
+		return false;
+	}
+	node = fdt_node_offset_by_phandle(gFDT, fdt32_to_cpu(cells[0]));
+	node = node < 0 ? node : fdt_parent_offset(gFDT, node);
+	return node >= 0 && fdt_node_check_compatible(gFDT, node,
+		"amlogic,meson-gxl-periphs-pinctrl") == 0;
+}
 
 
 static float
@@ -849,12 +1102,15 @@ meson_gx_mmc_supports_device(device_node* parent)
 		return 0.0f;
 	}
 
-	// only the SD card slot, see the top of this file
+	// never the eMMC, see the top of this file
 	uint64 registers;
 	uint64 size;
-	if (!fdt->get_reg(device, 0, &registers, &size) || registers != kPortBBase)
+	if (!fdt->get_reg(device, 0, &registers, &size))
 		return 0.0f;
-	return 1.0f;
+	if (registers == kPortBBase)
+		return 1.0f;
+	return registers == kPortABase && is_wifi_port_supported(fdt, device)
+		? 1.0f : 0.0f;
 }
 
 
@@ -939,7 +1195,8 @@ meson_gx_mmc_register_child_devices(void* cookie)
 
 	device_attr attrs[] = {
 		{B_DEVICE_PRETTY_NAME, B_STRING_TYPE,
-			{.string = "SD card slot"}},
+			{.string = device->IsWifiPort()
+				? "Wi-Fi SDIO port" : "SD card slot"}},
 		{B_DEVICE_BUS, B_STRING_TYPE, {.string = "mmc"}},
 		{B_DEVICE_FIXED_CHILD, B_STRING_TYPE, {.string = MMC_BUS_MODULE_NAME}},
 		// whole blocks in pieces of memory that are copied through the
@@ -1061,6 +1318,23 @@ meson_gx_mmc_set_timing(void* cookie, int timing, uint32_t flags)
 }
 
 
+static status_t
+meson_gx_mmc_transfer_io(void* cookie, uint32_t argument, bool isWrite,
+	void* buffer, uint32_t blockCount, uint32_t blockSize)
+{
+	return ((MesonGxMmcBus*)cookie)->TransferIO(argument, isWrite, buffer,
+		blockCount, blockSize);
+}
+
+
+static void
+meson_gx_mmc_set_card_interrupt(void* cookie, void (*handler)(void*),
+	void* handlerCookie)
+{
+	((MesonGxMmcBus*)cookie)->SetCardInterrupt(handler, handlerCookie);
+}
+
+
 static driver_module_info sMesonGxMmcDriver = {
 	{
 		MESON_GX_MMC_DRIVER_MODULE_NAME,
@@ -1092,7 +1366,9 @@ static mmc_bus_interface sMesonGxMmcBus = {
 	.terminate_bus = meson_gx_mmc_terminate_bus,
 	.set_card_type = meson_gx_mmc_set_card_type,
 	.read_data = meson_gx_mmc_read_data,
-	.set_timing = meson_gx_mmc_set_timing
+	.set_timing = meson_gx_mmc_set_timing,
+	.transfer_io = meson_gx_mmc_transfer_io,
+	.set_card_interrupt = meson_gx_mmc_set_card_interrupt
 };
 
 module_dependency module_dependencies[] = {
