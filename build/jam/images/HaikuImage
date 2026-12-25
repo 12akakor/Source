@@ -60,7 +60,7 @@ AddFilesToHaikuImage home config settings kernel drivers
 	: <x270-settings>rmi4_smbus : rmi4_smbus ;
 
 # test: SVG translator, see .github/x270/translators
-local translatorFiles = test-translators.sh lion.svg icons.svg bomb.svg ;
+local translatorFiles = test-translators.sh lion.svg icons.svg bomb.svg blur.svg ;
 SEARCH on <tr-test>$(translatorFiles)
 	= [ FDirName $(HAIKU_TOP) .github x270 translators ] ;
 AddFilesToHaikuImage home tests translators : <tr-test>$(translatorFiles)

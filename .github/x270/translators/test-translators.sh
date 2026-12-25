@@ -29,13 +29,13 @@ for f in lion.svg icons.svg; do
 done
 
 # 5,000 groups in each other, and a small file that expands to millions of
-# shapes: both have to be refused, not crash
+# shapes, and a blur on a very wide canvas: all have to be refused, not crash
 { echo '<svg xmlns="http://www.w3.org/2000/svg" width="99" height="99">'
 	for i in $(seq 5000); do echo '<g>'; done
 	echo '<rect width="99" height="99"/>'
 	for i in $(seq 5000); do echo '</g>'; done
 	echo '</svg>'; } > deep.svg
-for f in deep.svg bomb.svg; do
+for f in deep.svg bomb.svg blur.svg; do
 	timeout -s KILL 60 translate $f "$work/$f.png" PNG > "$work/log" 2>&1
 	rc=$?
 	# translate ends with -1 (255) for a file that it cannot translate, a crash
@@ -45,7 +45,7 @@ for f in deep.svg bomb.svg; do
 done
 
 # Tracker makes thumbnails in a thread with a small stack
-cp lion.svg icons.svg deep.svg bomb.svg pictures/
+cp lion.svg icons.svg deep.svg bomb.svg blur.svg pictures/
 mimeset -F pictures/*
 tracker=$(ps | grep "/boot/system/Tracker" | grep -v grep | awk '{print $2}' | head -1)
 open /boot/home/tests/translators/pictures

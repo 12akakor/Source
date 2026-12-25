@@ -149,6 +149,9 @@ jobs:
                 (cd /src && .github/scripts/prepare-haikuports-security-repo.sh)
               fi
               jam -q -j"$(nproc)" "${JAM_TARGET}"
+              find . -name SVGTranslator -type f | while read f; do
+                echo "NM $f"; nm -DC --defined-only "$f" | grep -E "operator (new|delete)|tvg::" | head -20 | sed "s/^/NM /" || true
+              done
               if [ "${ARCH}" = x86_64 ]; then
                 # the native 64-bit EFI loader, for firmware that only runs 64-bit images
                 jam -q -j"$(nproc)" haiku_loader.efi
