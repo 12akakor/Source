@@ -33,6 +33,7 @@ struct accelerant_info {
 	area_id						mode_list_area;
 	display_mode*				mode_list;
 	uint32						mode_count;
+	uint32						edid_generation;
 	area_id						frame_buffer_area;
 	void*						frame_buffer;
 	uint32						frame_buffer_generation;
@@ -48,10 +49,14 @@ is_mode_supported(display_mode* mode)
 }
 
 
+/*!	Makes the mode list for the connected display, in place of an earlier one.
+	It has the mode that is shown when the display comes.
+*/
 static status_t
 create_mode_list()
 {
 	const meson_display_shared_info& sharedInfo = *gInfo->shared_info;
+	uint32 generation = sharedInfo.edid_generation;
 	edid1_info edid;
 	bool hasEDID = sharedInfo.edid_length >= sizeof(edid1_raw);
 	if (hasEDID) {
@@ -60,10 +65,17 @@ create_mode_list()
 	}
 
 	const color_space space = B_RGB32;
-	gInfo->mode_list_area = create_display_modes("meson display modes",
-		hasEDID ? &edid : NULL, &sharedInfo.firmware_mode, 1, &space, 1,
-		is_mode_supported, &gInfo->mode_list, &gInfo->mode_count);
-	return gInfo->mode_list_area < 0 ? gInfo->mode_list_area : B_OK;
+	area_id area = create_display_modes("meson display modes",
+		hasEDID ? &edid : NULL,
+		generation == 0 ? &sharedInfo.firmware_mode : &sharedInfo.current_mode,
+		1, &space, 1, is_mode_supported, &gInfo->mode_list,
+		&gInfo->mode_count);
+	if (area < 0)
+		return area;
+	delete_area(gInfo->mode_list_area);
+	gInfo->mode_list_area = area;
+	gInfo->edid_generation = generation;
+	return B_OK;
 }
 
 
@@ -230,11 +242,14 @@ meson_get_display_mode(display_mode* mode)
 
 
 /*!	The boot firmware chose its mode by the EDID, and the user has seen a
-	picture with it.
+	picture with it. For a display connected later, app_server takes the mode
+	from the EDID.
 */
 static status_t
 meson_get_preferred_display_mode(display_mode* mode)
 {
+	if (gInfo->shared_info->edid_generation != 0)
+		return B_ERROR;
 	*mode = gInfo->shared_info->firmware_mode;
 	return B_OK;
 }
@@ -273,11 +288,52 @@ meson_get_frame_buffer_config(frame_buffer_config* config)
 }
 
 
+/*!	app_server asks once a second. True when another display was connected.
+	There is no built-in panel.
+*/
+static bool
+meson_update_connected_displays(bool* internalPanelOn)
+{
+	*internalPanelOn = true;
+	return ioctl(gInfo->device, MESON_DISPLAY_UPDATE_DISPLAYS, NULL, 0) == 0
+		&& gInfo->edid_generation != gInfo->shared_info->edid_generation
+		&& create_mode_list() == B_OK;
+}
+
+
 /*!	Each mode has the one pixel clock of its timing. */
 static status_t
 meson_get_pixel_clock_limits(display_mode* mode, uint32* _low, uint32* _high)
 {
 	*_low = *_high = mode->timing.pixel_clock;
+	return B_OK;
+}
+
+
+//	#pragma mark - DPMS
+
+
+static uint32
+meson_dpms_capabilities()
+{
+	return B_DPMS_ON | B_DPMS_OFF;
+}
+
+
+static uint32
+meson_dpms_mode()
+{
+	return gInfo->shared_info->dpms_mode;
+}
+
+
+static status_t
+meson_set_dpms_mode(uint32 mode)
+{
+	if (ioctl(gInfo->device, MESON_DISPLAY_SET_DPMS_MODE, &mode,
+			sizeof(mode)) != 0) {
+		return errno;
+	}
 	return B_OK;
 }
 
@@ -320,6 +376,16 @@ get_accelerant_hook(uint32 feature, void* data)
 			return (void*)meson_get_frame_buffer_config;
 		case B_GET_PIXEL_CLOCK_LIMITS:
 			return (void*)meson_get_pixel_clock_limits;
+		case B_UPDATE_CONNECTED_DISPLAYS:
+			return (void*)meson_update_connected_displays;
+
+		// DPMS
+		case B_DPMS_CAPABILITIES:
+			return (void*)meson_dpms_capabilities;
+		case B_DPMS_MODE:
+			return (void*)meson_dpms_mode;
+		case B_SET_DPMS_MODE:
+			return (void*)meson_set_dpms_mode;
 	}
 
 	return NULL;
