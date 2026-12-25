@@ -38,7 +38,9 @@ done
 for f in deep.svg bomb.svg; do
 	timeout -s KILL 60 translate $f "$work/$f.png" PNG > "$work/log" 2>&1
 	rc=$?
-	[ $rc -lt 128 -a ! -s "$work/$f.png" ] && pass "refuse $f" \
+	# translate ends with -1 (255) for a file that it cannot translate, a crash
+	# or a time-out with 128 plus the signal
+	[ $rc = 255 -a ! -s "$work/$f.png" ] && pass "refuse $f" \
 		|| bad "refuse $f (exit $rc)"
 done
 
