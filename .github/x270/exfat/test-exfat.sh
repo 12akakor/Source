@@ -413,10 +413,12 @@ if mountvolume RKEXFATCI 2>/dev/null && [ -d /RKEXFATCI ]; then
 	echo "exfat: plug the stick in now"
 	prompt=0
 	for i in $(seq 1 60); do
-		ps -a 2>/dev/null | grep -q "w>Mount warning" && { prompt=1; break; }
+		# [w]: ps shows the arguments of this grep as well
+		ps -a 2>/dev/null | grep -q "[w]>Mount warning" && { prompt=1; break; }
 		[ -d /RKSTICK ] && break
 		sleep 1
 	done
+	sleep 3
 	if [ $prompt = 1 ]; then
 		pass "stick: the user is asked how to mount it"
 		[ ! -d /RKSTICK ] && pass "stick: it is not mounted before the answer" \
