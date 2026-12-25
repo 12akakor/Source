@@ -64,7 +64,7 @@ local translatorFiles = test-translators.sh lion.svg icons.svg bomb.svg ;
 SEARCH on <tr-test>$(translatorFiles)
 	= [ FDirName $(HAIKU_TOP) .github x270 translators ] ;
 AddFilesToHaikuImage home tests translators : <tr-test>$(translatorFiles)
-	svg_core_test svg_translator_test ;
+	[ FFilterByBuildFeatures svg_core_test@!gcc2 svg_translator_test@!gcc2 ] ;
 
 # import what is shared by all images
 include [ FDirName $(HAIKU_BUILD_RULES_DIR) images definitions common-tail ] ;
