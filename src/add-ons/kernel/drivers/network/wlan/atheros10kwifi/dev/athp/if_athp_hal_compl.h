@@ -23,7 +23,7 @@
 #define	__IF_ATHP_HAL_COMPL_H__
 
 struct ath10k_compl {
-	int done;
+	u_int done;
 };
 
 struct ath10k_wait {
