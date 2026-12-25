@@ -123,6 +123,7 @@ AddFilesToPackage add-ons kernel generic :
 	dw_axi_dma@riscv64
 	jh7110_clock_reset@riscv64
 	meson_hdmitx@arm64
+	meson_scpi@arm64
 	mpu401
 	scsi_periph
 	smbios@x86,x86_64
@@ -143,6 +144,7 @@ AddFilesToPackage add-ons kernel power cpufreq :
 	amd_pstates@x86,x86_64
 	intel_pstates@x86,x86_64
 	jh7110_cpufreq@riscv64
+	meson_cpufreq@arm64
 	;
 AddFilesToPackage add-ons kernel power cpuidle :
 	x86_cstates@x86,x86_64
@@ -265,6 +267,7 @@ AddDriversToPackage input :
 AddDriversToPackage power :
 	intel_cpu_thermal@x86,x86_64
 	intel_energy@x86,x86_64
+	meson_thermal@arm64
 	;
 AddDriversToPackage misc :
 	<driver>poke

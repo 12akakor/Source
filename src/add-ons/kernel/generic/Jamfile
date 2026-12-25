@@ -10,6 +10,7 @@ SubInclude HAIKU_TOP src add-ons kernel generic dw_axi_dma ;
 SubInclude HAIKU_TOP src add-ons kernel generic jh7110_clock_reset ;
 if $(TARGET_ARCH) = arm64 {
 	SubInclude HAIKU_TOP src add-ons kernel generic meson_hdmitx ;
+	SubInclude HAIKU_TOP src add-ons kernel generic meson_scpi ;
 }
 SubInclude HAIKU_TOP src add-ons kernel generic scsi_periph ;
 SubInclude HAIKU_TOP src add-ons kernel generic smbios ;
