@@ -4,3 +4,6 @@ SubInclude HAIKU_TOP src add-ons kernel power cpufreq amd_pstates ;
 SubInclude HAIKU_TOP src add-ons kernel power cpufreq intel_pstates ;
 
 SubInclude HAIKU_TOP src add-ons kernel power cpufreq jh7110 ;
+if $(TARGET_ARCH) = arm64 {
+	SubInclude HAIKU_TOP src add-ons kernel power cpufreq meson_cpufreq ;
+}
