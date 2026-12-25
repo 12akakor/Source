@@ -504,3 +504,59 @@ athp_buf_give_mbuf(struct ath10k *ar, struct athp_buf_ring *br,
 
 	/* XXX the caller will initialise the pbuf map */
 }
+
+/*
+ * Create the DMA tags and the buffer lists for receive, transmit and
+ * WMI/HTC messages. Every bus attachment needs these.
+ */
+int
+athp_setup_bufs(struct ath10k *ar)
+{
+	int ret;
+
+	/* Create dma tag for RX buffers. 8 byte alignment, etc */
+	ret = athp_dma_head_alloc(ar, &ar->buf_rx.dh, 0x4000, 8);
+	if (ret != 0) {
+		device_printf(ar->sc_dev, "%s: cannot allocate RX DMA tag\n",
+		    __func__);
+		return (ret);
+	}
+
+	/* Create dma tag for TX buffers. 8 byte alignment, etc */
+	ret = athp_dma_head_alloc(ar, &ar->buf_tx.dh, 0x4000, 4);
+	if (ret != 0) {
+		device_printf(ar->sc_dev, "%s: cannot allocate TX DMA tag\n",
+		    __func__);
+		athp_dma_head_free(ar, &ar->buf_rx.dh);
+		return (ret);
+	}
+
+	/* Create dma tag for WMI/beacon TX buffers. 8 byte alignment, etc */
+	ret = athp_dma_head_alloc(ar, &ar->buf_tx_mgmt.dh, 0x4000, 4);
+	if (ret != 0) {
+		device_printf(ar->sc_dev, "%s: cannot allocate TX DMA tag\n",
+		    __func__);
+		athp_dma_head_free(ar, &ar->buf_rx.dh);
+		athp_dma_head_free(ar, &ar->buf_tx.dh);
+		return (ret);
+	}
+
+
+	athp_alloc_list(ar, &ar->buf_rx, ATHP_RX_LIST_COUNT, BUF_TYPE_RX);
+	athp_alloc_list(ar, &ar->buf_tx, ATHP_TX_LIST_COUNT, BUF_TYPE_TX);
+	athp_alloc_list(ar, &ar->buf_tx_mgmt, ATHP_MGMT_TX_LIST_COUNT, BUF_TYPE_TX_MGMT);
+
+	return (0);
+}
+
+void
+athp_free_bufs(struct ath10k *ar)
+{
+	athp_free_list(ar, &ar->buf_rx);
+	athp_free_list(ar, &ar->buf_tx);
+	athp_free_list(ar, &ar->buf_tx_mgmt);
+
+	athp_dma_head_free(ar, &ar->buf_rx.dh);
+	athp_dma_head_free(ar, &ar->buf_tx.dh);
+	athp_dma_head_free(ar, &ar->buf_tx_mgmt.dh);
+}

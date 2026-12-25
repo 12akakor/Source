@@ -609,61 +609,6 @@ athp_pci_hw_lookup(struct ath10k_pci *ar_pci)
 	return (0);
 }
 
-static int
-athp_pci_setup_bufs(struct ath10k_pci *ar_pci)
-{
-	struct ath10k *ar = &ar_pci->sc_sc;
-	int ret;
-
-	/* Create dma tag for RX buffers. 8 byte alignment, etc */
-	ret = athp_dma_head_alloc(ar, &ar->buf_rx.dh, 0x4000, 8);
-	if (ret != 0) {
-		device_printf(ar->sc_dev, "%s: cannot allocate RX DMA tag\n",
-		    __func__);
-		return (ret);
-	}
-
-	/* Create dma tag for TX buffers. 8 byte alignment, etc */
-	ret = athp_dma_head_alloc(ar, &ar->buf_tx.dh, 0x4000, 4);
-	if (ret != 0) {
-		device_printf(ar->sc_dev, "%s: cannot allocate TX DMA tag\n",
-		    __func__);
-		athp_dma_head_free(ar, &ar->buf_rx.dh);
-		return (ret);
-	}
-
-	/* Create dma tag for WMI/beacon TX buffers. 8 byte alignment, etc */
-	ret = athp_dma_head_alloc(ar, &ar->buf_tx_mgmt.dh, 0x4000, 4);
-	if (ret != 0) {
-		device_printf(ar->sc_dev, "%s: cannot allocate TX DMA tag\n",
-		    __func__);
-		athp_dma_head_free(ar, &ar->buf_rx.dh);
-		athp_dma_head_free(ar, &ar->buf_tx.dh);
-		return (ret);
-	}
-
-
-	athp_alloc_list(ar, &ar->buf_rx, ATHP_RX_LIST_COUNT, BUF_TYPE_RX);
-	athp_alloc_list(ar, &ar->buf_tx, ATHP_TX_LIST_COUNT, BUF_TYPE_TX);
-	athp_alloc_list(ar, &ar->buf_tx_mgmt, ATHP_MGMT_TX_LIST_COUNT, BUF_TYPE_TX_MGMT);
-
-	return (0);
-}
-
-static void
-athp_pci_free_bufs(struct ath10k_pci *ar_pci)
-{
-	struct ath10k *ar = &ar_pci->sc_sc;
-
-	athp_free_list(ar, &ar->buf_rx);
-	athp_free_list(ar, &ar->buf_tx);
-	athp_free_list(ar, &ar->buf_tx_mgmt);
-
-	athp_dma_head_free(ar, &ar->buf_rx.dh);
-	athp_dma_head_free(ar, &ar->buf_tx.dh);
-	athp_dma_head_free(ar, &ar->buf_tx_mgmt.dh);
-}
-
 static void
 athp_attach_preinit(void *arg)
 {
@@ -685,7 +630,7 @@ athp_attach_preinit(void *arg)
 	athp_ioctl_teardown(ar);
 
 	/* XXX TODO: refactor this stuff out */
-	athp_pci_free_bufs(ar_pci);
+	athp_free_bufs(ar);
 
 	/* Ensure we disable interrupts from the device */
 	ath10k_pci_deinit_irq(ar_pci);
@@ -917,7 +862,7 @@ athp_pci_attach(device_t dev)
 	 * USB endpoints.
 	 */
 
-	if (athp_pci_setup_bufs(ar_pci) != 0) {
+	if (athp_setup_bufs(ar) != 0) {
 		err = ENXIO;
 		goto bad4;
 	}
@@ -1013,7 +958,7 @@ athp_pci_attach(device_t dev)
 
 	/* Fallthrough for setup failure */
 bad4:
-	athp_pci_free_bufs(ar_pci);
+	athp_free_bufs(ar);
 	/* Ensure we disable interrupts from the device */
 	ath10k_pci_deinit_irq(ar_pci);
 	ath10k_pci_free_irq(ar_pci);
@@ -1091,7 +1036,7 @@ athp_pci_detach(device_t dev)
 	/* sleep sync */
 
 	/* buffers */
-	athp_pci_free_bufs(ar_pci);
+	athp_free_bufs(ar);
 
 	/* core itself - destroys taskqueues, etc */
 	ath10k_core_destroy(ar);

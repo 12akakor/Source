@@ -112,6 +112,9 @@ extern	int athp_alloc_list(struct ath10k *ar, struct athp_buf_ring *br,
 	    int count, int btype);
 extern	void athp_free_list(struct ath10k *ar, struct athp_buf_ring *br);
 
+extern	int athp_setup_bufs(struct ath10k *ar);
+extern	void athp_free_bufs(struct ath10k *ar);
+
 extern	void athp_buf_set_len(struct athp_buf *bf, int len);
 
 /*
