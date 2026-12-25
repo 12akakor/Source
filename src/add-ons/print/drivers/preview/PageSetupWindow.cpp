@@ -62,21 +62,22 @@ static struct
 	const char * label;
 	float width;
 	float height;
+	MarginUnit unit;
 } pageFormat[] =
 {
-	{"Letter", letter_width, letter_height },
-	{"Legal",  legal_width,  legal_height  },
-	{"Ledger", ledger_width, ledger_height  },
-	{"p11x17", p11x17_width, p11x17_height  },
-	{"A0",     a0_width,     a0_height     },
-	{"A1",     a1_width,     a1_height     },
-	{"A2",     a2_width,     a2_height     },
-	{"A3",     a3_width,     a3_height     },
-	{"A4",     a4_width,     a4_height     },
-	{"A5",     a5_width,     a5_height     },
-	{"A6",     a6_width,     a6_height     },
-	{"B5",     b5_width,     b5_height     },
-	{NULL,     0.0,          0.0           }
+	{"Letter", letter_width, letter_height, kUnitInch },
+	{"Legal",  legal_width,  legal_height,  kUnitInch },
+	{"Ledger", ledger_width, ledger_height, kUnitInch },
+	{"p11x17", p11x17_width, p11x17_height, kUnitInch },
+	{"A0",     a0_width,     a0_height,     kUnitCM },
+	{"A1",     a1_width,     a1_height,     kUnitCM },
+	{"A2",     a2_width,     a2_height,     kUnitCM },
+	{"A3",     a3_width,     a3_height,     kUnitCM },
+	{"A4",     a4_width,     a4_height,     kUnitCM },
+	{"A5",     a5_width,     a5_height,     kUnitCM },
+	{"A6",     a6_width,     a6_height,     kUnitCM },
+	{"B5",     b5_width,     b5_height,     kUnitCM },
+	{NULL,     0.0,          0.0,           kUnitInch }
 };
 
 
@@ -153,6 +154,7 @@ PageSetupWindow::PageSetupWindow(BMessage *msg, const char *printerName)
 		BMessage* message = new BMessage(PAGE_SIZE_CHANGED);
 		message->AddFloat("width", pageFormat[i].width);
 		message->AddFloat("height", pageFormat[i].height);
+		message->AddInt32("unit", pageFormat[i].unit);
 		BMenuItem* item = new BMenuItem(pageFormat[i].label, message);
 		pageSizePopUpMenu->AddItem(item);
 
@@ -307,6 +309,13 @@ PageSetupWindow::MessageReceived(BMessage *msg)
 				fMarginView->SetPageSize(w, h);
 			} else {
 				fMarginView->SetPageSize(h, w);
+			}
+			// inches for the American sizes, cm for the others, but who works
+			// in points keeps them
+			int32 unit;
+			if (fMarginView->Unit() != kUnitPoint
+				&& msg->FindInt32("unit", &unit) == B_OK) {
+				fMarginView->SetUnit((MarginUnit)unit);
 			}
 			fMarginView->UpdateView(MARGIN_CHANGED);
 		}	break;

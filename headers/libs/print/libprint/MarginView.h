@@ -188,6 +188,7 @@ public:
 
 			// units
 			MarginUnit		Unit() const;
+			void			SetUnit(MarginUnit unit);
 
 			// will cause a recalc and redraw
 			void			UpdateView(uint32 msg);
@@ -222,6 +223,7 @@ private:
 			// the units used to calculate the page size
 			MarginUnit		fMarginUnit;
 			float			fUnitValue;
+			BMenu*			fUnitMenu;
 
 			PageView*		fPage;
 			BStringView*	fPageSize;
