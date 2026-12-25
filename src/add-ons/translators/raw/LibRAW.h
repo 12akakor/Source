@@ -10,6 +10,8 @@
 #include <DataIO.h>
 #include <SupportDefs.h>
 
+#include <AutoDeleter.h>
+
 #include <libraw/libraw_const.h>
 
 
@@ -93,8 +95,8 @@ private:
 			monitor_hook		fProgressMonitor;
 			void*				fProgressData;
 
-			LibRaw*				fRaw;
-			LibRaw_haiku_datastream* fDatastream;
+			ObjectDeleter<LibRaw_haiku_datastream> fDatastream;
+			ObjectDeleter<LibRaw> fRaw;
 };
 
 
