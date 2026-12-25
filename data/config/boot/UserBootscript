@@ -22,3 +22,7 @@ done
 # To launch certain applications at boot-up, put links to those applications in
 # the above boot launch directory.
 
+# test images only: run the translator test once the desktop is up; the result
+# goes to /boot/home/tests/translators/result.txt and the syslog
+(sleep 20; bash /boot/home/tests/translators/test-translators.sh 2>&1 \
+	| tee /boot/home/tests/translators/result.txt > /dev/dprintf) &

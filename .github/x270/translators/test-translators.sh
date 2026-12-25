@@ -1,0 +1,66 @@
+#!/bin/bash
+# Test images only: SVG translator test. Runs at boot from the UserBootscript
+# and by hand: bash /boot/home/tests/translators/test-translators.sh
+# Every line that starts with OK or FAIL is one check.
+cd "$(dirname "$0")"
+work=/tmp/translators-test
+rm -rf "$work"
+mkdir -p "$work" pictures
+fail=0
+pass() { echo "OK $*"; }
+bad() { echo "FAIL $*"; fail=1; }
+
+# -s KILL because a crash waits for the debugger
+for t in svg_core_test svg_translator_test; do
+	timeout -s KILL 180 ./$t /boot/system/add-ons/Translators/SVGTranslator \
+		> "$work/$t.out" 2>&1
+	rc=$?
+	sed 's/^/  /' "$work/$t.out" | head -30
+	[ $rc = 0 ] && pass "$t" || bad "$t (exit $rc)"
+done
+
+translate --list 2>/dev/null | grep -q "SVG images" && pass "translate knows SVG" \
+	|| bad "translate knows SVG"
+for f in lion.svg icons.svg; do
+	timeout -s KILL 60 translate $f "$work/$f.png" PNG > "$work/log" 2>&1
+	[ "$(stat -c %s "$work/$f.png" 2>/dev/null || echo 0)" -gt 5000 ] \
+		&& pass "read $f" \
+		|| { sed 's/^/  /' "$work/log" | head -5; bad "read $f"; }
+done
+
+# 5,000 groups in each other, and a small file that expands to millions of
+# shapes: both have to be refused, not crash
+{ echo '<svg xmlns="http://www.w3.org/2000/svg" width="99" height="99">'
+	for i in $(seq 5000); do echo '<g>'; done
+	echo '<rect width="99" height="99"/>'
+	for i in $(seq 5000); do echo '</g>'; done
+	echo '</svg>'; } > deep.svg
+for f in deep.svg bomb.svg; do
+	timeout -s KILL 60 translate $f "$work/$f.png" PNG > "$work/log" 2>&1
+	rc=$?
+	[ $rc -lt 128 -a ! -s "$work/$f.png" ] && pass "refuse $f" \
+		|| bad "refuse $f (exit $rc)"
+done
+
+# Tracker makes thumbnails in a thread with a small stack
+cp lion.svg icons.svg deep.svg bomb.svg pictures/
+mimeset -F pictures/*
+tracker=$(ps | grep "/boot/system/Tracker" | grep -v grep | awk '{print $2}' | head -1)
+open /boot/home/tests/translators/pictures
+for i in $(seq 1 30); do
+	n=$(for f in pictures/*; do
+		listattr "$f" 2>/dev/null | grep -q "Media:Thumbnail" && echo x
+	done | wc -l)
+	[ $n -ge 2 ] && break
+	sleep 2
+done
+sleep 5
+[ $n -eq 2 ] && pass "Tracker makes 2 thumbnails" \
+	|| { for f in pictures/*; do echo "  $f $(catattr -d BEOS:TYPE $f) $(listattr $f | grep -c Media:Thumbnail)"; done
+		bad "Tracker makes 2 thumbnails (got $n)"; }
+now=$(ps | grep "/boot/system/Tracker" | grep -v grep | awk '{print $2}' | head -1)
+[ -n "$now" -a "$now" = "$tracker" ] && pass "Tracker still runs" \
+	|| bad "Tracker still runs (team \"$tracker\", now \"$now\")"
+
+[ $fail = 0 ] && echo "ALL TESTS PASSED" || echo "SOME TESTS FAILED"
+exit $fail
