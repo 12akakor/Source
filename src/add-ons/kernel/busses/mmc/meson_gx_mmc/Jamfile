@@ -5,7 +5,19 @@ SubDirC++Flags -fno-rtti ;
 UsePrivateKernelHeaders ;
 UsePrivateHeaders drivers ;
 SubDirHdrs $(HAIKU_TOP) src system kernel device_manager ;
+UseLibraryHeaders [ FDirName libfdt ] ;
+
+local libFDTSources =
+	fdt.c
+	fdt_ro.c
+	fdt_strerror.c
+;
 
 KernelAddon meson_gx_mmc :
 	meson_gx_mmc.cpp
+
+	$(libFDTSources)
 ;
+
+SEARCH on [ FGristFiles $(libFDTSources) ]
+	= [ FDirName $(HAIKU_TOP) src libs libfdt ] ;
