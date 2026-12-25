@@ -218,6 +218,9 @@ AddNewDriversToPackage audio hmulti :
 	jh7110_pwmdac@riscv64
 	meson_aiu@arm64
 	;
+AddNewDriversToPackage bluetooth h4 :
+	h4qca@arm64
+	;
 AddNewDriversToPackage hyperv :
 	hyperv_ic@x86,x86_64,arm64
 	;
