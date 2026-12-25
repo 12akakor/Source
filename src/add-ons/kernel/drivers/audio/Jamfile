@@ -11,6 +11,7 @@ SubInclude HAIKU_TOP src add-ons kernel drivers audio intel_hdmi_lpe ;
 SubInclude HAIKU_TOP src add-ons kernel drivers audio intel_lpe ;
 SubInclude HAIKU_TOP src add-ons kernel drivers audio jh7110_i2stx ;
 SubInclude HAIKU_TOP src add-ons kernel drivers audio jh7110_pwmdac ;
+SubInclude HAIKU_TOP src add-ons kernel drivers audio meson_aiu ;
 SubInclude HAIKU_TOP src add-ons kernel drivers audio null ;
 SubInclude HAIKU_TOP src add-ons kernel drivers audio sb16 ;
 SubInclude HAIKU_TOP src add-ons kernel drivers audio usb ;
