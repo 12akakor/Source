@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+
+SubDir HAIKU_TOP src tests add-ons kernel drivers bluetooth ;
+
+# The firmware checks of h4qca, built and run on the build host.
+SubDirHdrs $(HAIKU_TOP) src add-ons kernel drivers bluetooth h4 h4qca ;
+SEARCH_SOURCE += [ FDirName $(HAIKU_TOP) src add-ons kernel drivers bluetooth
+	h4 h4qca ] ;
+
+# for SupportDefs.h and the error codes
+USES_BE_API on <build>qca_firmware_test = true ;
+
+BuildPlatformMain <build>qca_firmware_test
+	:
+	qca_firmware_test.cpp
+	qca_firmware.cpp
+	: $(HOST_LIBSTDC++) $(HOST_LIBSUPC++)
+;

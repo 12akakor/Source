@@ -1,0 +1,890 @@
+/*
+ * Copyright 2026, air/OS. All rights reserved.
+ * Copyright 2026, RenkuOS contributors.
+ * Distributed under the terms of the MIT License.
+ * SPDX-License-Identifier: MIT
+ */
+
+/*!	The Bluetooth half of a Qualcomm Atheros QCA9377 behind UART A of an
+	Amlogic S905X, speaking HCI with H4 framing (a type byte in front of every
+	packet). The Wi-Fi half is on SDIO, atheros10kwifi drives it.
+
+	The controller is set up when the device is opened: it is switched on,
+	told to go faster, loaded with its firmware, and then registered with the
+	HCI layer, which gets every complete packet without its type byte. Voice
+	(SCO) packets have nowhere to go in this stack and are dropped. It is
+	switched off again when the device is closed.
+
+	The vendor commands are those of Qualcomm's hw_rome.c in Android's
+	hardware/qcom/bt (libbt-vendor, Apache-2.0); no code is from there. The H4
+	framing and the device hooks are those of h4bcm.
+*/
+
+
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <ByteOrder.h>
+#include <Drivers.h>
+#include <FindDirectory.h>
+#include <KernelExport.h>
+#include <bus/FDT.h>
+#include <device_manager.h>
+#include <kernel.h>
+#include <lock.h>
+#include <net_buffer.h>
+#include <util/AutoLock.h>
+
+#include <bluetooth/HCI/btHCI.h>
+#include <bluetooth/HCI/btHCI_transport.h>
+
+#include "meson_uart.h"
+#include "qca_firmware.h"
+
+extern "C" {
+#include <libfdt_env.h>
+#include <fdt.h>
+#include <libfdt.h>
+};
+
+
+#define DRIVER_MODULE_NAME	"drivers/bluetooth/h4/h4qca/driver_v1"
+#define DEVICE_MODULE_NAME	"drivers/bluetooth/h4/h4qca/device_v1"
+#define DEVICE_PATH			"bluetooth/h4/h4qca/0"
+#define FIRMWARE_DIRECTORY	"/firmware/h4qca/"
+
+#define H4_COMMAND			0x01
+#define H4_ACL				0x02
+#define H4_SCO				0x03
+#define H4_EVENT			0x04
+
+#define HCI_RESET					0x0c03
+#define HCI_READ_BD_ADDR			0x1009
+#define HCI_QCA_DOWNLOAD			0xfc00
+#define  DOWNLOAD_VERSION			0x19
+#define  DOWNLOAD_TLV				0x1e
+#define HCI_QCA_SET_RATE			0xfc48
+#define HCI_EVENT_COMMAND_COMPLETE	0x0e
+#define HCI_EVENT_VENDOR			0xff
+#define  VENDOR_VERSION				0x19
+#define  VENDOR_TLV					0x04
+
+#define MAX_FIRMWARE_SIZE			(1024 * 1024)
+#define MAX_TLV_SEGMENT				243
+
+// include/dt-bindings/gpio/meson-gxl-gpio.h: GPIOX_17
+static const uint32 kBluetoothEnablePin = 96;
+
+static const bigtime_t kCommandTimeout = 2000000;
+
+// The speeds to try, with their codes for the controller. It starts at
+// 115200. 2 MBit/s is the fastest one that both sides reach exactly.
+static const struct {
+	uint32	rate;
+	uint8	code;
+} kSpeeds[] = {
+	{ 2000000, 0x0d },
+	{ 115200, 0x00 }
+};
+
+
+struct h4qca_driver {
+	device_node*	node;
+	uint64			registers;
+	uint32			interrupt;
+};
+
+
+device_manager_info* gDeviceManager;
+extern void* gFDT;
+
+static bt_hci_module_info* sHci;
+static net_buffer_module_info* sBuffers;
+
+// There is one UART A, so the rest of the state is static.
+static mutex sLock = MUTEX_INITIALIZER("h4qca");
+static mutex sSendLock = MUTEX_INITIALIZER("h4qca send");
+static bool sOpen;
+static int32 sReady;			// set up; packets go up to the HCI layer
+static hci_id sHciId = -1;
+static bt_hci_statistics sStatistics;
+static uint8 sSendBuffer[1 + HCI_MAX_FRAME_SIZE];
+
+// the receiving side's state: the packet being put together
+static uint8 sPacket[HCI_MAX_FRAME_SIZE];
+static uint8 sType;
+static size_t sHave;
+static size_t sHeaderSize;
+static size_t sWanted;
+
+// the event that send_command() waits for: its first bytes behind the length
+static mutex sSetupLock = MUTEX_INITIALIZER("h4qca setup");
+static sem_id sSetupSem = -1;
+static uint8 sAwaitedCode;		// 0: none
+static uint8 sAwaitedStart[3];
+static size_t sAwaitedStartSize;
+static uint8 sSetupEvent[HCI_MAX_EVENT_SIZE];
+static size_t sSetupEventSize;
+
+
+//	#pragma mark - receiving
+
+
+/*!	One complete packet without its type byte. */
+static void
+deliver(uint8 type, uint8* data, size_t length)
+{
+	sStatistics.successfulRX++;
+	if (atomic_get(&sReady) != 0) {
+		sHci->PostTransportPacket(sHciId, type == H4_EVENT ? BT_EVENT : BT_ACL,
+			data, length);
+		return;
+	}
+
+	// for send_command()
+	MutexLocker locker(sSetupLock);
+	if (type == H4_EVENT && sAwaitedCode != 0 && data[0] == sAwaitedCode
+		&& length <= sizeof(sSetupEvent) && length >= 2 + sAwaitedStartSize
+		&& memcmp(data + 2 + (sAwaitedCode == HCI_EVENT_COMMAND_COMPLETE),
+			sAwaitedStart, sAwaitedStartSize) == 0) {
+		memcpy(sSetupEvent, data, length);
+		sSetupEventSize = length;
+		sAwaitedCode = 0;
+		release_sem(sSetupSem);
+	}
+}
+
+
+/*!	Cuts the bytes from the UART into packets. A packet that stops coming
+	for 100 ms (\a data is NULL) is dropped, so that a byte lost or garbage
+	at power-up cannot leave the framing out of step for good.
+*/
+static void
+receive(const uint8* data, size_t length)
+{
+	if (data == NULL) {
+		if (sType != 0) {
+			sStatistics.errorRX++;
+			sType = 0;
+		}
+		return;
+	}
+
+	for (size_t i = 0; i < length; i++) {
+		uint8 byte = data[i];
+		sStatistics.bytesRX++;
+
+		if (sType == 0) {
+			// between packets: a type byte
+			if (byte == H4_EVENT)
+				sHeaderSize = 2;
+			else if (byte == H4_ACL)
+				sHeaderSize = 4;
+			else if (byte == H4_SCO)
+				sHeaderSize = 3;
+			else {
+				// out of step; the next known type byte ends it
+				sStatistics.errorRX++;
+				continue;
+			}
+			sType = byte;
+			sHave = 0;
+			sWanted = sHeaderSize;
+			continue;
+		}
+
+		if (sHave < sizeof(sPacket))
+			sPacket[sHave] = byte;
+		sHave++;
+
+		if (sHave == sHeaderSize) {
+			size_t payload;
+			if (sType == H4_EVENT)
+				payload = sPacket[1];
+			else if (sType == H4_ACL)
+				payload = sPacket[2] | (sPacket[3] << 8);
+			else
+				payload = sPacket[2];
+			sWanted = sHeaderSize + payload;
+		}
+
+		if (sHave == sWanted) {
+			if (sWanted > sizeof(sPacket))
+				sStatistics.errorRX++;
+			else if (sType != H4_SCO)
+				deliver(sType, sPacket, sWanted);
+			sType = 0;
+		}
+	}
+}
+
+
+//	#pragma mark - sending
+
+
+/*!	Sends the \a length bytes that are in sSendBuffer behind the type. */
+static status_t
+send_packet_locked(uint8 type, size_t length)
+{
+	ASSERT_LOCKED_MUTEX(&sSendLock);
+
+	sSendBuffer[0] = type;
+	status_t status = meson_uart_send(sSendBuffer, length + 1);
+	if (status != B_OK) {
+		sStatistics.errorTX++;
+		return status;
+	}
+	sStatistics.bytesTX += length + 1;
+	sStatistics.successfulTX++;
+	return B_OK;
+}
+
+
+/*!	The HCI layer's hook. Commands stay the caller's; data is the
+	transport's to free, sent or not.
+*/
+static status_t
+send_buffer(hci_id id, net_buffer* buffer)
+{
+	MutexLocker locker(sSendLock);
+	status_t status = B_DEV_NOT_READY;
+	if (id == sHciId && atomic_get(&sReady) != 0) {
+		size_t size = buffer->size;
+		if (buffer->protocol != BT_COMMAND && buffer->protocol != BT_ACL)
+			status = B_NOT_SUPPORTED;
+		else if (size > HCI_MAX_FRAME_SIZE)
+			status = B_BAD_VALUE;
+		else {
+			status = sBuffers->read(buffer, 0, sSendBuffer + 1, size);
+			if (status == B_OK) {
+				status = send_packet_locked(buffer->protocol == BT_COMMAND
+					? H4_COMMAND : H4_ACL, size);
+			}
+		}
+	}
+	locker.Unlock();
+
+	if (buffer->protocol == BT_ACL)
+		sBuffers->free(buffer);
+	return status;
+}
+
+
+static bt_hci_transport_hooks sHooks = {
+	&send_buffer,
+	&send_buffer,
+	&send_buffer,
+	NULL,
+	NULL,
+	H4
+};
+
+
+//	#pragma mark - setting up the controller
+
+
+/*!	Sends a command during the setup. If \a eventCode is not 0, waits for the
+	event with that code that starts with the \a startSize bytes at \a start
+	(for a Command Complete event: behind the number of packets), and leaves
+	it in sSetupEvent.
+*/
+static status_t
+send_command(uint16 opcode, const void* parameters, uint8 length,
+	uint8 eventCode, const uint8* start, size_t startSize)
+{
+	// nothing left over from an event that came too late
+	while (acquire_sem_etc(sSetupSem, 1, B_RELATIVE_TIMEOUT, 0) == B_OK)
+		;
+
+	MutexLocker setupLocker(sSetupLock);
+	sAwaitedCode = eventCode;
+	sAwaitedStartSize = startSize;
+	memcpy(sAwaitedStart, start, startSize);
+	setupLocker.Unlock();
+
+	MutexLocker sendLocker(sSendLock);
+	sSendBuffer[1] = opcode & 0xff;
+	sSendBuffer[2] = opcode >> 8;
+	sSendBuffer[3] = length;
+	memcpy(sSendBuffer + 4, parameters, length);
+	status_t status = send_packet_locked(H4_COMMAND, 3 + length);
+	sendLocker.Unlock();
+
+	if (status == B_OK && eventCode != 0) {
+		status = acquire_sem_etc(sSetupSem, 1, B_RELATIVE_TIMEOUT,
+			kCommandTimeout);
+	}
+	return status;
+}
+
+
+/*!	Sends a standard command without parameters, and waits for its Command
+	Complete event with \a replySize bytes behind the status.
+*/
+static status_t
+hci_command(uint16 opcode, size_t replySize)
+{
+	uint8 start[] = { (uint8)(opcode & 0xff), (uint8)(opcode >> 8) };
+	status_t status = send_command(opcode, NULL, 0, HCI_EVENT_COMMAND_COMPLETE,
+		start, sizeof(start));
+	if (status != B_OK)
+		return status;
+
+	// code, length, packets allowed, opcode, status, parameters
+	if (sSetupEventSize < 6 + replySize)
+		return B_BAD_DATA;
+	return sSetupEvent[5] == 0 ? B_OK : B_IO_ERROR;
+}
+
+
+/*!	The version names the firmware files: the SoC's id and the ROM's version,
+	0x00230302 for the QCA9377.
+*/
+static status_t
+read_version(uint32* _version)
+{
+	uint8 command = DOWNLOAD_VERSION;
+	uint8 start[] = { 0, VENDOR_VERSION };
+	status_t status = send_command(HCI_QCA_DOWNLOAD, &command, 1,
+		HCI_EVENT_VENDOR, start, sizeof(start));
+	if (status != B_OK)
+		return status;
+
+	// code, length, 0, type, product (4), patch (2), ROM (2), SoC (4)
+	if (sSetupEventSize < 16)
+		return B_BAD_DATA;
+	const uint8* event = sSetupEvent;
+	*_version = event[12] << 16 | event[13] << 24 | event[10] | event[11] << 8;
+	INFO("controller version %#010" B_PRIx32 ", product %#x, patch %#x\n",
+		*_version, event[4] | event[5] << 8, event[8] | event[9] << 8);
+	return B_OK;
+}
+
+
+static status_t
+set_speed(uint32 rate, uint8 code)
+{
+	status_t status = send_command(HCI_QCA_SET_RATE, &code, 1, 0, NULL, 0);
+	if (status == B_OK)
+		status = meson_uart_set_speed(rate);
+
+	// The answers may come at either speed: let them pass, the controller has
+	// to answer the next command.
+	snooze(300000);
+	return status;
+}
+
+
+static status_t
+read_firmware_file(const char* name, uint8** _data, size_t* _size)
+{
+	static const directory_which kDirectories[] = {
+		B_SYSTEM_NONPACKAGED_DATA_DIRECTORY,
+		B_SYSTEM_DATA_DIRECTORY
+	};
+
+	char path[B_PATH_NAME_LENGTH];
+	int fd = -1;
+	for (size_t i = 0; i < B_COUNT_OF(kDirectories) && fd < 0; i++) {
+		if (find_directory(kDirectories[i], -1, false, path, sizeof(path))
+				!= B_OK) {
+			continue;
+		}
+		strlcat(path, FIRMWARE_DIRECTORY, sizeof(path));
+		strlcat(path, name, sizeof(path));
+		fd = open(path, O_RDONLY);
+	}
+	if (fd < 0) {
+		ERROR("firmware file %s not found\n", name);
+		return B_ENTRY_NOT_FOUND;
+	}
+
+	off_t size = lseek(fd, 0, SEEK_END);
+	if (size <= 0 || size > MAX_FIRMWARE_SIZE) {
+		close(fd);
+		return B_BAD_DATA;
+	}
+
+	uint8* data = (uint8*)malloc(size);
+	if (data == NULL) {
+		close(fd);
+		return B_NO_MEMORY;
+	}
+	ssize_t bytesRead = pread(fd, data, size, 0);
+	close(fd);
+	if (bytesRead != size) {
+		free(data);
+		return B_IO_ERROR;
+	}
+
+	*_data = data;
+	*_size = size;
+	return B_OK;
+}
+
+
+/*!	Sends a file in pieces. The controller always acknowledges the last one,
+	and the others if \a acknowledged.
+*/
+static status_t
+download(const uint8* data, size_t size, bool acknowledged)
+{
+	while (size > 0) {
+		uint8 command[2 + MAX_TLV_SEGMENT];
+		size_t segment = min_c(size, MAX_TLV_SEGMENT);
+		command[0] = DOWNLOAD_TLV;
+		command[1] = segment;
+		memcpy(command + 2, data, segment);
+		data += segment;
+		size -= segment;
+
+		bool wait = acknowledged || size == 0;
+		uint8 start[] = { 0, VENDOR_TLV };
+		status_t status = send_command(HCI_QCA_DOWNLOAD, command, 2 + segment,
+			wait ? HCI_EVENT_VENDOR : 0, start, sizeof(start));
+		if (status != B_OK)
+			return status;
+		if (wait && (sSetupEventSize < 5 || sSetupEvent[4] != 0)) {
+			ERROR("the controller refuses the firmware, status %#x\n",
+				sSetupEvent[4]);
+			return B_IO_ERROR;
+		}
+	}
+	return B_OK;
+}
+
+
+static status_t
+load_firmware(uint32 version, uint8 rateCode)
+{
+	char name[32];
+	uint8* data;
+	size_t size;
+	snprintf(name, sizeof(name), "rampatch_%08" B_PRIx32 ".bin", version);
+	status_t status = read_firmware_file(name, &data, &size);
+	if (status != B_OK)
+		return status;
+	bool acknowledged;
+	status = qca_check_patch(data, size, &acknowledged);
+	if (status == B_OK)
+		status = download(data, size, acknowledged);
+	free(data);
+	if (status != B_OK) {
+		ERROR("loading %s failed: %s\n", name, strerror(status));
+		return status;
+	}
+
+	snprintf(name, sizeof(name), "nvm_%08" B_PRIx32 ".bin", version);
+	status = read_firmware_file(name, &data, &size);
+	if (status != B_OK)
+		return status;
+	status = qca_prepare_nvm(data, size, rateCode);
+	if (status == B_OK)
+		status = download(data, size, true);
+	free(data);
+	if (status != B_OK)
+		ERROR("loading %s failed: %s\n", name, strerror(status));
+	return status;
+}
+
+
+/*!	Switches the controller on and loads its firmware, at the given speed. */
+static status_t
+setup_controller(uint32 rate, uint8 code)
+{
+	bigtime_t start = system_time();
+
+	// The chip has no public data on these times: they are guesses on the
+	// safe side.
+	meson_bluetooth_power(false);
+	snooze(50000);
+	status_t status = meson_uart_set_speed(115200);
+	if (status != B_OK)
+		return status;
+	meson_bluetooth_power(true);
+	snooze(200000);
+
+	uint32 version;
+	status = read_version(&version);
+	if (status == B_OK && rate != 115200) {
+		status = set_speed(rate, code);
+		if (status == B_OK)
+			status = read_version(&version);
+	}
+	if (status != B_OK) {
+		ERROR("no version from the controller: %s\n", strerror(status));
+		return status;
+	}
+
+	status = load_firmware(version, code);
+	if (status != B_OK)
+		return status;
+
+	// starts the firmware with its settings
+	status = hci_command(HCI_RESET, 0);
+	if (status == B_OK)
+		status = hci_command(HCI_READ_BD_ADDR, 6);
+	if (status != B_OK) {
+		ERROR("the firmware does not answer: %s\n", strerror(status));
+		return status;
+	}
+
+	const uint8* address = sSetupEvent + 6;
+	INFO("ready after %" B_PRId64 " ms at %" B_PRIu32 " baud, address "
+		"%02x:%02x:%02x:%02x:%02x:%02x\n", (system_time() - start) / 1000,
+		rate, address[5], address[4], address[3], address[2], address[1],
+		address[0]);
+	return B_OK;
+}
+
+
+//	#pragma mark - device
+
+
+static void
+take_down()
+{
+	// nobody is in the UART code with this lock held
+	mutex_lock(&sSendLock);
+	atomic_set(&sReady, 0);
+	mutex_unlock(&sSendLock);
+
+	meson_uart_close();
+	if (sHciId >= 0)
+		sHci->UnregisterDriver(sHciId);
+	sHciId = -1;
+
+	if (sSetupSem >= 0)
+		delete_sem(sSetupSem);
+	sSetupSem = -1;
+}
+
+
+static status_t
+bring_up(const h4qca_driver* driver)
+{
+	sSetupSem = create_sem(0, "h4qca setup");
+	if (sSetupSem < 0)
+		return sSetupSem;
+
+	sType = 0;
+	sAwaitedCode = 0;
+	memset(&sStatistics, 0, sizeof(sStatistics));
+
+	status_t status = meson_uart_open(driver->registers, driver->interrupt,
+		receive);
+	if (status != B_OK)
+		return status;
+
+	for (size_t i = 0; i < B_COUNT_OF(kSpeeds); i++) {
+		status = setup_controller(kSpeeds[i].rate, kSpeeds[i].code);
+		if (status == B_OK)
+			break;
+		meson_uart_dump_state();
+		if (status == B_ENTRY_NOT_FOUND)
+			break;
+	}
+	if (status != B_OK)
+		return status;
+
+	bluetooth_device* device;
+	status = sHci->RegisterDriver(&sHooks, &device);
+	if (status != B_OK)
+		return status;
+	sHciId = device->index;
+	atomic_set(&sReady, 1);
+	return B_OK;
+}
+
+
+static status_t
+h4qca_init_device(void* driverCookie, void** _deviceCookie)
+{
+	status_t status = get_module(BT_HCI_MODULE_NAME, (module_info**)&sHci);
+	if (status != B_OK)
+		return status;
+	status = get_module(NET_BUFFER_MODULE_NAME, (module_info**)&sBuffers);
+	if (status != B_OK) {
+		put_module(BT_HCI_MODULE_NAME);
+		return status;
+	}
+
+	*_deviceCookie = driverCookie;
+	return B_OK;
+}
+
+
+static void
+h4qca_uninit_device(void* deviceCookie)
+{
+	put_module(NET_BUFFER_MODULE_NAME);
+	put_module(BT_HCI_MODULE_NAME);
+}
+
+
+static status_t
+h4qca_open(void* deviceCookie, const char* path, int openMode, void** _cookie)
+{
+	MutexLocker locker(sLock);
+	if (sOpen)
+		return B_BUSY;
+
+	status_t status = bring_up((h4qca_driver*)deviceCookie);
+	if (status != B_OK) {
+		take_down();
+		return status;
+	}
+
+	sOpen = true;
+	*_cookie = NULL;
+	return B_OK;
+}
+
+
+static status_t
+h4qca_close(void* cookie)
+{
+	return B_OK;
+}
+
+
+static status_t
+h4qca_free(void* cookie)
+{
+	MutexLocker locker(sLock);
+	take_down();
+	sOpen = false;
+	return B_OK;
+}
+
+
+static status_t
+h4qca_control(void* cookie, uint32 op, void* buffer, size_t length)
+{
+	if (buffer == NULL || !IS_USER_ADDRESS(buffer))
+		return B_BAD_VALUE;
+
+	switch (op) {
+		case ISSUE_BT_COMMAND:
+		{
+			// opcode, length, parameters; no type byte
+			if (length < 3 || length > 3 + 255)
+				return B_BAD_VALUE;
+			MutexLocker locker(sSendLock);
+			if (user_memcpy(sSendBuffer + 1, buffer, length) != B_OK)
+				return B_BAD_ADDRESS;
+			// the controller would wait for what the header promises
+			if (sSendBuffer[3] != length - 3)
+				return B_BAD_VALUE;
+			return send_packet_locked(H4_COMMAND, length);
+		}
+
+		case BT_UP:
+			// receiving since the device was opened
+			return B_OK;
+
+		case GET_STATS:
+			return user_memcpy(buffer, &sStatistics, sizeof(sStatistics));
+
+		case GET_HCI_ID:
+			return user_memcpy(buffer, &sHciId, sizeof(hci_id));
+	}
+
+	return B_DEV_INVALID_IOCTL;
+}
+
+
+static status_t
+h4qca_read(void* cookie, off_t position, void* buffer, size_t* _length)
+{
+	*_length = 0;
+	return B_OK;
+}
+
+
+static status_t
+h4qca_write(void* cookie, off_t position, const void* buffer, size_t* _length)
+{
+	*_length = 0;
+	return B_NOT_ALLOWED;
+}
+
+
+//	#pragma mark - driver
+
+
+/*!	Whether \a uart has a Bluetooth controller that is switched on by GPIOX_17
+	of a GXL SoC (S905X, S905D), as on the P212 reference board. Other SoCs
+	with this UART have other pin registers.
+
+	The type of the controller in the device tree is not checked: it names the
+	Broadcom one of the reference board, also on boards with a QCA9377. The
+	controller itself is asked when the device is opened.
+*/
+static bool
+has_bluetooth(int uart)
+{
+	int node = fdt_subnode_offset(gFDT, uart, "bluetooth");
+	if (node < 0)
+		return false;
+
+	int length;
+	const fdt32_t* cells = (const fdt32_t*)fdt_getprop(gFDT, node,
+		"shutdown-gpios", &length);
+	if (cells == NULL) {
+		// the name of the property for Qualcomm controllers
+		cells = (const fdt32_t*)fdt_getprop(gFDT, node, "enable-gpios",
+			&length);
+	}
+	if (cells == NULL || length != 12
+		|| fdt32_to_cpu(cells[1]) != kBluetoothEnablePin) {
+		return false;
+	}
+
+	node = fdt_node_offset_by_phandle(gFDT, fdt32_to_cpu(cells[0]));
+	node = node < 0 ? node : fdt_parent_offset(gFDT, node);
+	return node >= 0 && fdt_node_check_compatible(gFDT, node,
+		"amlogic,meson-gxl-periphs-pinctrl") == 0;
+}
+
+
+static float
+h4qca_supports_device(device_node* parent)
+{
+	const char* bus;
+	uint32 node;
+	if (gDeviceManager->get_attr_string(parent, B_DEVICE_BUS, &bus, false)
+			!= B_OK || strcmp(bus, "fdt") != 0
+		|| gDeviceManager->get_attr_uint32(parent, "fdt/node", &node, false)
+			!= B_OK
+		|| fdt_node_check_compatible(gFDT, node, "amlogic,meson-gx-uart")
+			!= 0) {
+		return 0.0f;
+	}
+
+	const char* status = (const char*)fdt_getprop(gFDT, node, "status", NULL);
+	if (status != NULL && strcmp(status, "okay") != 0
+		&& strcmp(status, "ok") != 0) {
+		return 0.0f;
+	}
+	return has_bluetooth(node) ? 0.8f : 0.0f;
+}
+
+
+static status_t
+h4qca_register_device(device_node* parent)
+{
+	device_attr attrs[] = {
+		{ B_DEVICE_PRETTY_NAME, B_STRING_TYPE,
+			{ .string = "Qualcomm Atheros Bluetooth on UART" }},
+		{}
+	};
+
+	return gDeviceManager->register_node(parent, DRIVER_MODULE_NAME, attrs,
+		NULL, NULL);
+}
+
+
+static status_t
+h4qca_init_driver(device_node* node, void** _cookie)
+{
+	h4qca_driver* driver = new(std::nothrow) h4qca_driver;
+	if (driver == NULL)
+		return B_NO_MEMORY;
+	driver->node = node;
+
+	device_node* parent = gDeviceManager->get_parent_node(node);
+	fdt_device_module_info* fdt;
+	fdt_device* device;
+	uint64 size;
+	uint64 interrupt;
+	status_t status = gDeviceManager->get_driver(parent,
+		(driver_module_info**)&fdt, (void**)&device);
+	if (status == B_OK
+		&& (!fdt->get_reg(device, 0, &driver->registers, &size)
+			|| !fdt->get_interrupt(device, 0, NULL, &interrupt))) {
+		ERROR("no registers or no interrupt in the device tree\n");
+		status = B_BAD_DATA;
+	}
+	gDeviceManager->put_node(parent);
+	if (status != B_OK) {
+		delete driver;
+		return status;
+	}
+	driver->interrupt = interrupt;
+
+	*_cookie = driver;
+	return B_OK;
+}
+
+
+static void
+h4qca_uninit_driver(void* cookie)
+{
+	delete (h4qca_driver*)cookie;
+}
+
+
+static status_t
+h4qca_register_child_devices(void* cookie)
+{
+	return gDeviceManager->publish_device(((h4qca_driver*)cookie)->node,
+		DEVICE_PATH, DEVICE_MODULE_NAME);
+}
+
+
+static driver_module_info sDriverModule = {
+	{
+		DRIVER_MODULE_NAME,
+		0,
+		NULL
+	},
+
+	h4qca_supports_device,
+	h4qca_register_device,
+	h4qca_init_driver,
+	h4qca_uninit_driver,
+	h4qca_register_child_devices,
+	NULL,	// rescan
+	NULL	// removed
+};
+
+
+static device_module_info sDeviceModule = {
+	{
+		DEVICE_MODULE_NAME,
+		0,
+		NULL
+	},
+
+	h4qca_init_device,
+	h4qca_uninit_device,
+	NULL,	// removed
+
+	h4qca_open,
+	h4qca_close,
+	h4qca_free,
+	h4qca_read,
+	h4qca_write,
+	NULL,	// io
+	h4qca_control,
+
+	NULL,	// select
+	NULL	// deselect
+};
+
+
+module_dependency module_dependencies[] = {
+	{ B_DEVICE_MANAGER_MODULE_NAME, (module_info**)&gDeviceManager },
+	{}
+};
+
+
+module_info* modules[] = {
+	(module_info*)&sDriverModule,
+	(module_info*)&sDeviceModule,
+	NULL
+};

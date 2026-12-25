@@ -8,6 +8,7 @@
 # for them and pinned to one linux-firmware commit, checked against their
 # SHA-256. They come from the GitLab repository of linux-firmware, as for the
 # Realtek firmware.
+# The Bluetooth half of the QCA9377 has firmware of its own, which h4qca loads.
 local atherosFirmwarePackage = atheros10k_wifi_firmwares.hpkg ;
 HaikuPackage $(atherosFirmwarePackage) ;
 
@@ -44,6 +45,19 @@ firmwareFiles +=
 		:
 		: 127d35d82edb46278f30c448cbca664d755ff0d5fed57b649959cdbc4208c768 ]
 	;
+
+# QCA9377 on a UART.
+local bluetoothFirmwareFiles =
+	[ DownloadFile rampatch_00230302.bin
+		: $(linuxFirmware)/qca/rampatch_00230302.bin
+		:
+		: f0f8003b8f8fd1920ba34d37059e9d1d01fafea1b8a949daeb82d3a72829ec8d ]
+	[ DownloadFile nvm_00230302.bin
+		: $(linuxFirmware)/qca/nvm_00230302.bin
+		:
+		: 3a9a4722065da671c27adb3a8eaa6c93df4787ddde490b0a2f992cc7cd19cc2b ]
+	;
+
 local licenseFile = [ DownloadFile LICENSE.QualcommAtheros_ath10k.txt
 	: $(linuxFirmware)/LICENSES/LICENSE.QualcommAtheros_ath10k
 	:
@@ -57,13 +71,20 @@ local noticeFileQca9377
 	: $(qca9377)/notice_ath10k_firmware-sdio-5.txt
 	:
 	: 7fef27f33c95ed680c21809edacdd90736ed3c903e6c224eb72f947c35e9856c ] ;
+local noticeFileBluetooth = [ DownloadFile NOTICE.qca.txt
+	: $(linuxFirmware)/LICENSES/NOTICE.qca
+	:
+	: 600276e0992c8e5a85300d605fb2db6132ffcf2a21ddcfd0e8566a19e0f491c3 ] ;
 
 AddFilesToPackage data firmware atheros10kwifi : $(firmwareFiles) ;
+AddFilesToPackage data firmware h4qca : $(bluetoothFirmwareFiles) ;
 AddFilesToPackage data licenses : $(licenseFile)
 	: "Qualcomm Atheros ath10k (firmware)" ;
 AddFilesToPackage data licenses : $(noticeFile)
 	: "Qualcomm Atheros ath10k (firmware notices)" ;
 AddFilesToPackage data licenses : $(noticeFileQca9377)
 	: "Qualcomm Atheros ath10k (QCA9377 firmware notices)" ;
+AddFilesToPackage data licenses : $(noticeFileBluetooth)
+	: "Qualcomm Atheros Bluetooth (firmware notices)" ;
 
 BuildHaikuPackage $(atherosFirmwarePackage) : atheros10k_wifi_firmwares ;
