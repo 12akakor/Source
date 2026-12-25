@@ -49,7 +49,8 @@ float _bezLength(const Bezier& cur, LengthFunc lineLengthFunc)
     auto len = lineLengthFunc(cur.start, cur.ctrl1) + lineLengthFunc(cur.ctrl1, cur.ctrl2) + lineLengthFunc(cur.ctrl2, cur.end);
     auto chord = lineLengthFunc(cur.start, cur.end);
 
-    if (fabsf(len - chord) > BEZIER_EPSILON) {
+    //Local change: the relative part, without which long curves never end
+    if (fabsf(len - chord) > fmaxf(BEZIER_EPSILON, len * 1e-4f)) {
         cur.split(left, right);
         return _bezLength(left, lineLengthFunc) + _bezLength(right, lineLengthFunc);
     }

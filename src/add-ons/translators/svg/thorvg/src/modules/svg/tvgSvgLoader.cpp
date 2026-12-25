@@ -1574,6 +1574,12 @@ static bool _attrParseGaussianBlurNode(void* data, const char* key, const char* 
 
 static SvgNode* _createNode(SvgNode* parent, SvgNodeType type)
 {
+    //Local change: see SVG_MAX_DEPTH
+    auto depth = 0;
+    for (auto p = parent; p; p = p->parent) {
+        if (++depth > SVG_MAX_DEPTH) svgNodeBudget = 0;
+    }
+
     SvgNode* node = tvg::calloc<SvgNode>(1, sizeof(SvgNode));
 
     //Default fill property
@@ -2183,6 +2189,11 @@ static SvgNode* _getDefsNode(SvgNode* node)
 static SvgNode* _findNodeById(SvgNode *node, const char* id)
 {
     if (!node) return nullptr;
+
+    //Local change: many references in a large document would take minutes
+    static uint32_t visited = 0;
+    if (++visited % 1024 == 0) svgSpend(nullptr);
+    if (svgNodeBudget == 0) return nullptr;
 
     if (node->id && STR_AS(node->id, id)) return node;
 
@@ -3305,6 +3316,28 @@ static void _copyAttr(SvgNode* to, const SvgNode* from)
 }
 
 
+uint32_t svgNodeBudget = 0;
+int SvgDepth::current = 0;
+
+
+bool svgSpend(const SvgNode* node)
+{
+    //long data costs more, as it is copied along with the node
+    size_t cost = 1;
+    if (node && node->type == SvgNodeType::Path && node->node.path.path) cost += strlen(node->node.path.path) / 64;
+    else if (node && node->type == SvgNodeType::Polygon) cost += node->node.polygon.pts.count / 16;
+    else if (node && node->type == SvgNodeType::Polyline) cost += node->node.polyline.pts.count / 16;
+    else if (node && node->type == SvgNodeType::Image && node->node.image.href) cost += strlen(node->node.image.href) / 64;
+
+    if (cost >= svgNodeBudget) {
+        svgNodeBudget = 0;
+        return false;
+    }
+    svgNodeBudget -= cost;
+    return true;
+}
+
+
 static void _cloneNode(SvgNode* from, SvgNode* parent, int depth)
 {
     /* Exception handling: Prevent invalid SVG data input.
@@ -3316,6 +3349,7 @@ static void _cloneNode(SvgNode* from, SvgNode* parent, int depth)
 
     SvgNode* newNode;
     if (!from || !parent || from == parent) return;
+    if (!svgSpend(from)) return;
 
     newNode = _createNode(parent, from->type);
     if (!newNode) return;
@@ -3415,7 +3449,8 @@ static void _spliceTspanClose(SvgParserContext* ctx)
     bool unpositioned = (t.x == FLT_MAX && t.y == FLT_MAX && t.dx == 0.0f && t.dy == 0.0f);
     bool noOverride = (t.fontSize <= 0.0f && !t.fontFamily && cur->xmlSpace == SvgXmlSpace::None && cur->style->flags == SvgStyleFlags::None && cur->style->fill.flags == SvgFillFlags::None);
 
-    auto splice = t.text && unpositioned && noOverride && cur->parent && cur->child.empty() && !_hasTspanChild(cur->parent, cur);
+    //Local change: the parent may be no text at all in a broken document
+    auto splice = t.text && unpositioned && noOverride && cur->parent && (cur->parent->type == SvgNodeType::Text || cur->parent->type == SvgNodeType::Tspan) && cur->child.empty() && !_hasTspanChild(cur->parent, cur);
 
     if (splice) {
         auto& parentText = cur->parent->node.text;
@@ -3835,6 +3870,7 @@ static void _svgLoaderParserXmlCssStyle(SvgParserContext* ctx, const char* conte
 static bool _svgLoaderParser(void* data, XMLType type, const char* content, unsigned int length)
 {
     SvgParserContext* ctx = (SvgParserContext*)data;
+    if (!svgSpend(nullptr)) return false;
 
     switch (type) {
         case XMLType::Open: {
@@ -3961,11 +3997,12 @@ static void _updateComposite(SvgNode* node, SvgNode* root)
 {
     if (node->style->clipPath.url && !node->style->clipPath.node) {
         SvgNode* findResult = _findNodeById(root, node->style->clipPath.url);
-        if (findResult) node->style->clipPath.node = findResult;
+        //Local change: check the type, as the builder reads its data
+        if (findResult && findResult->type == SvgNodeType::ClipPath) node->style->clipPath.node = findResult;
     }
     if (node->style->mask.url && !node->style->mask.node) {
         SvgNode* findResult = _findNodeById(root, node->style->mask.url);
-        if (findResult) node->style->mask.node = findResult;
+        if (findResult && findResult->type == SvgNodeType::Mask) node->style->mask.node = findResult;
     }
     if (node->child.count > 0) {
         for (auto& p : node->child) {

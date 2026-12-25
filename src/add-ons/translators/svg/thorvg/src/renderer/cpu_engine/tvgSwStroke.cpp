@@ -763,6 +763,11 @@ bool strokeParseOutline(SwStroke* stroke, const SwOutline& outline)
     auto pts = path.pts.data;
     Point start;
 
+    //Local change: an angle that is not a number never ends
+    for (auto& pt : path.pts) {
+        if (!std::isfinite(pt.x) || !std::isfinite(pt.y)) return false;
+    }
+
     while (cmd < path.cmds.end()) {
         if (*cmd == PathCommand::Close) {
             ++cmd;
