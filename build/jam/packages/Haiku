@@ -258,6 +258,7 @@ AddDriversToPackage input :
 AddDriversToPackage power :
 	intel_cpu_thermal@x86,x86_64
 	intel_energy@x86,x86_64
+	meson_thermal@arm64
 	;
 AddDriversToPackage misc :
 	<driver>poke
