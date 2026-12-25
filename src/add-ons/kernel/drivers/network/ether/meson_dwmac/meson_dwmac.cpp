@@ -529,8 +529,15 @@ static status_t
 link_thread(void* data)
 {
 	meson_dwmac_info* info = (meson_dwmac_info*)data;
+	int32 rounds = 0;
 	while (!info->stopLinkThread) {
 		update_link(info);
+		if (++rounds == 30 && !info->linkUp) {
+			// a hint in the syslog when no link comes after half a minute
+			INFO("still no link: bmsr %#x, partner %#x, dma status %#" B_PRIx32
+				"\n", phy_read(info, MII_BMSR), phy_read(info, MII_ANLPAR),
+				read32(info, DMA_STATUS));
+		}
 		snooze(1000000);
 	}
 	return B_OK;
@@ -600,7 +607,7 @@ reset_controller(meson_dwmac_info* info)
 }
 
 
-static status_t
+static void
 get_mac_address(meson_dwmac_info* info, fdt_device_module_info* fdt,
 	fdt_device* device)
 {
@@ -617,14 +624,15 @@ get_mac_address(meson_dwmac_info* info, fdt_device_module_info* fdt,
 			mac[i] = i < 4 ? low >> (8 * i) : high >> (8 * (i - 4));
 	}
 
+	static const uint8 kZero[6] = {};
+	if ((mac[0] & 1) != 0 || memcmp(mac, kZero, 6) == 0) {
+		// like dwmac: locally administered, the same after every boot
+		static const uint8 kFallback[6] = { 0x02, 'S', '9', '0', '5', 'X' };
+		memcpy(mac, kFallback, 6);
+		INFO("no MAC address from the firmware, using a local one\n");
+	}
 	INFO("MAC address %02x:%02x:%02x:%02x:%02x:%02x\n", mac[0], mac[1],
 		mac[2], mac[3], mac[4], mac[5]);
-	static const uint8 kZero[6] = {};
-	if ((mac[0] & 1) == 0 && memcmp(mac, kZero, 6) != 0)
-		return B_OK;
-
-	ERROR("no valid MAC address from the firmware\n");
-	return B_NO_INIT;
 }
 
 
@@ -1050,9 +1058,8 @@ setup_device(meson_dwmac_info* info, fdt_device_module_info* fdt,
 	}
 
 	// before the reset, which clears the address registers
-	status = get_mac_address(info, fdt, device);
-	if (status == B_OK)
-		status = phy_check(info);
+	get_mac_address(info, fdt, device);
+	status = phy_check(info);
 	if (status == B_OK)
 		status = reset_controller(info);
 	if (status == B_OK)
