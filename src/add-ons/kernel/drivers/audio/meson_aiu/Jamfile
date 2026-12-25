@@ -1,0 +1,10 @@
+SubDir HAIKU_TOP src add-ons kernel drivers audio meson_aiu ;
+
+SubDirC++Flags -fno-rtti ;
+
+UsePrivateHeaders audio drivers ;
+UsePrivateKernelHeaders ;
+
+KernelAddon meson_aiu :
+	meson_aiu.cpp
+;
