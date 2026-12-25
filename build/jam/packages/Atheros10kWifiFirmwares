@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: MIT
 #
-# Firmware for the Qualcomm Atheros QCA6174 hw3.0 chips that atheros10kwifi
-# drives, from linux-firmware. athp loads firmware API 4 (it can't load
-# firmware-6.bin yet), and picks the card's board data from board-2.bin,
-# falling back to board.bin. The files are renamed the way athp asks for them
-# and pinned to one linux-firmware commit, checked against their SHA-256. They
-# come from the GitLab repository of linux-firmware, as for the Realtek
-# firmware.
+# Firmware for the Qualcomm Atheros QCA6174 hw3.0 (PCI) and QCA9377 (SDIO)
+# chips that atheros10kwifi drives, from linux-firmware. athp loads firmware
+# API 4 or 5 (it can't load firmware-6.bin yet), and picks the card's board data
+# from board-2.bin, falling back to board.bin. The board-2.bin for the QCA9377
+# has no SDIO cards, so it is left out. The files are renamed the way athp asks
+# for them and pinned to one linux-firmware commit, checked against their
+# SHA-256. They come from the GitLab repository of linux-firmware, as for the
+# Realtek firmware.
 local atherosFirmwarePackage = atheros10k_wifi_firmwares.hpkg ;
 HaikuPackage $(atherosFirmwarePackage) ;
 
@@ -14,6 +15,7 @@ local commit = a1ebb5ad7eae3caca60b8b3db5792cf43339ba58 ;
 local linuxFirmware
 	= https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$(commit) ;
 local hw30 = $(linuxFirmware)/ath10k/QCA6174/hw3.0 ;
+local qca9377 = $(linuxFirmware)/ath10k/QCA9377/hw1.0 ;
 
 # QCA6174 hw3.0, firmware WLAN.RM.2.0-00180-QCARMSWPZ-1.
 local firmwareFiles =
@@ -30,6 +32,18 @@ local firmwareFiles =
 		:
 		: 1a8d225818b46986fc4f615594fbe448fa820618590d6902c8f844bb37cda667 ]
 	;
+
+# QCA9377 on SDIO, firmware WLAN.TF.1.1.1-00061-QCATFSWPZ-1.
+firmwareFiles +=
+	[ DownloadFile athp_QCA9377_hw1.0_sdio_firmware-5.bin
+		: $(qca9377)/firmware-sdio-5.bin
+		:
+		: 017b4ae7bdb5821ecb439fbf96d198421a57926918f2513db5fbd6d9c01debe6 ]
+	[ DownloadFile athp_QCA9377_hw1.0_sdio_board.bin
+		: $(qca9377)/board.bin
+		:
+		: 127d35d82edb46278f30c448cbca664d755ff0d5fed57b649959cdbc4208c768 ]
+	;
 local licenseFile = [ DownloadFile LICENSE.QualcommAtheros_ath10k.txt
 	: $(linuxFirmware)/LICENSES/LICENSE.QualcommAtheros_ath10k
 	:
@@ -38,11 +52,18 @@ local noticeFile = [ DownloadFile notice_ath10k_QCA6174_hw3.0_firmware-4.txt
 	: $(hw30)/notice_ath10k_firmware-4.txt
 	:
 	: 3b5eb392b2d9d8c46d6aae26d06c187e5ea3029b12d13bc2b8deb8b3ce6bfa53 ] ;
+local noticeFileQca9377
+	= [ DownloadFile notice_ath10k_QCA9377_hw1.0_firmware-sdio-5.txt
+	: $(qca9377)/notice_ath10k_firmware-sdio-5.txt
+	:
+	: 7fef27f33c95ed680c21809edacdd90736ed3c903e6c224eb72f947c35e9856c ] ;
 
 AddFilesToPackage data firmware atheros10kwifi : $(firmwareFiles) ;
 AddFilesToPackage data licenses : $(licenseFile)
 	: "Qualcomm Atheros ath10k (firmware)" ;
 AddFilesToPackage data licenses : $(noticeFile)
 	: "Qualcomm Atheros ath10k (firmware notices)" ;
+AddFilesToPackage data licenses : $(noticeFileQca9377)
+	: "Qualcomm Atheros ath10k (QCA9377 firmware notices)" ;
 
 BuildHaikuPackage $(atherosFirmwarePackage) : atheros10k_wifi_firmwares ;

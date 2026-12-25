@@ -1,8 +1,8 @@
 name			atheros10k_wifi_firmwares
-version			20261120-1
+version			20261225-1
 architecture	any
-summary			"Firmware for Qualcomm Atheros QCA6174 WiFi chips"
-description		"Firmware for the Qualcomm Atheros QCA6174 hw3.0 WiFi chips that the atheros10kwifi driver supports: firmware API 4 and the board data. The files come from linux-firmware."
+summary			"Firmware for Qualcomm Atheros QCA6174 and QCA9377 WiFi chips"
+description		"Firmware for the Qualcomm Atheros QCA6174 hw3.0 (PCI) and QCA9377 (SDIO) WiFi chips that the atheros10kwifi driver supports, and their board data. The files come from linux-firmware."
 
 packager		"The Haiku build system"
 vendor			"Haiku Project"
@@ -11,5 +11,5 @@ copyrights		"Qualcomm Atheros, Inc."
 licenses		"Qualcomm Atheros ath10k (firmware)"
 
 provides {
-	atheros10k_wifi_firmwares = 20261120
+	atheros10k_wifi_firmwares = 20261225
 }
