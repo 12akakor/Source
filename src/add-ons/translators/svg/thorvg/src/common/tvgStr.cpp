@@ -190,8 +190,7 @@ char* duplicate(const char* str, size_t max, uint32_t* size)
         return nullptr;
     }
 
-    auto len = strlen(str);
-    if (len < max) max = len;
+    max = strnlen(str, max);  //Local change: this was the length of all that follows
 
     auto ret = tvg::malloc<char>(max + 1);
     ret[max] = '\0';

@@ -8,8 +8,8 @@ Meson.
 
 Only the common code, the CPU renderer, the raw loader, and the SVG loader are
 included. Threads, SIMD, file I/O, extra image loaders, and the font loaders
-are disabled, so external image and font files are ignored and `<text>` does
-not render.
+are disabled, so external image and font files are ignored. `<text>` is drawn
+with the fonts of the system, see `SVGText.cpp`.
 
 ThorVG is under the MIT license, see `LICENSE`. `tvgSwRle.cpp` also contains
 code of the FreeType Project under the FreeType License (FTL), which that file
@@ -31,6 +31,15 @@ Local changes relative to upstream:
   origin, as the fixed point math overflowed beyond that, and strokes with
   points that are not finite are skipped. A path is drawn with at most 100,000
   dashes. A long path with short dashes used up all memory or never ended.
+- `src/renderer/tvgLoaderMgr.cpp`: `svgFontLoader` makes the loader of a font by
+  its name, in which the SVG loader puts the weight and style as well.
+- `src/modules/svg`: `font-size`, `font-family`, `font-style`, and `font` are
+  properties like all others, so they work in CSS, `style`, and groups. The runs
+  of a text are placed together: `text-anchor` is that of the whole line, and
+  spaces between runs stay. Bold text has a font of its own instead of an
+  outline, and text can have a stroke. Characters can be given by their number.
+- `src/common/tvgStr.cpp`: copying a part of a string took the length of all that
+  follows it, which was slow for documents with many texts.
 - `src/renderer/cpu_engine/tvgSwRenderer.cpp`: the size of a layer is calculated
   in 64 bits. All layers together take at most 1 GiB, and a document draws at
   most 8 Gi pixels, where an effect counts eight times. Beyond that it throws
