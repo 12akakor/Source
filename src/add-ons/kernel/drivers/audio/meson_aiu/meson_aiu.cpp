@@ -233,10 +233,16 @@
 #define		ACODEC_DACS_ENABLE			(3u << 4)
 #define		ACODEC_LINE_OUTS_ENABLE		(0xfu << 0)	// left and right, + and -
 #define ACODEC_VOLUME				0x08
-#define		ACODEC_VOLUME_0_DB			0xffff0000u
+#define		ACODEC_VOLUME_LEFT_SHIFT	24
+#define		ACODEC_VOLUME_RIGHT_SHIFT	16
 #define		ACODEC_VOLUME_MUTE			(1u << 15)
 #define ACODEC_LINE_OUT_CONFIG		0x0c
 #define		ACODEC_LINE_OUT_POLARITY	0x1111u
+
+// The volume of the DAC: 255 is 0 dB, 1 the lowest, 0 off
+#define ACODEC_MAX_LEVEL			255
+#define ACODEC_LEVEL_STEP_DB		0.375f
+#define ACODEC_MIN_GAIN_DB			(-254 * ACODEC_LEVEL_STEP_DB)
 
 // Amlogic's wrapper of the HDMI transmitter, pages 340 - 343
 #define HDMITX_TOP_CLK_CNTL			0x001
@@ -296,8 +302,6 @@ struct aiu_driver {
 	device_node*			node;
 	area_id					registerArea;
 	addr_t					registers;
-	area_id					hiuArea;
-	addr_t					hiu;
 	area_id					acodecArea;
 	addr_t					acodec;
 	area_id					bufferArea;
@@ -310,6 +314,10 @@ struct aiu_driver {
 	int32					openCount;
 	bool					running;
 	meson_hdmitx_module_info* hdmi;			// while it plays sound
+
+	// the analog output, from the mixer controls
+	uint8					level[PLAYBACK_CHANNELS];
+	bool					muted;
 
 	int64					position;		// frames since the start
 	bigtime_t				positionTime;
@@ -426,6 +434,16 @@ hdmi_audio_stop(aiu_driver* driver)
 //	#pragma mark - analog output and pins
 
 
+static void
+set_volume(aiu_driver* driver, bool playing)
+{
+	write32(driver->acodec + ACODEC_VOLUME,
+		((uint32)driver->level[0] << ACODEC_VOLUME_LEFT_SHIFT)
+			| ((uint32)driver->level[1] << ACODEC_VOLUME_RIGHT_SHIFT)
+			| (!playing || driver->muted ? ACODEC_VOLUME_MUTE : 0));
+}
+
+
 /*!	Powers the DAC up, muted, then the amplifier behind it, and gives SPDIF its
 	pin.
 */
@@ -438,8 +456,7 @@ enable_outputs(aiu_driver* driver)
 	if (!periphsArea.IsSet())
 		return periphsArea.Get();
 
-	write32(driver->acodec + ACODEC_VOLUME,
-		ACODEC_VOLUME_0_DB | ACODEC_VOLUME_MUTE);
+	set_volume(driver, false);
 	write32(driver->acodec + ACODEC_LINE_OUT_CONFIG, ACODEC_LINE_OUT_POLARITY);
 
 	// The reference voltage must be there before the outputs are, or they
@@ -470,8 +487,13 @@ enable_outputs(aiu_driver* driver)
 	needed once two drivers change the same one.
 */
 static status_t
-enable_clocks(addr_t hiu)
+enable_clocks()
 {
+	addr_t hiu;
+	AreaDeleter hiuArea(map_registers(HIU_BASE, HIU_SIZE, &hiu));
+	if (!hiuArea.IsSet())
+		return hiuArea.Get();
+
 	addr_t reset;
 	AreaDeleter resetArea(map_registers(RESET_BASE, RESET_SIZE, &reset));
 	if (!resetArea.IsSet())
@@ -587,7 +609,7 @@ playback_start(aiu_driver* driver)
 	update32(regs + AIU_CLK_CTRL, 0,
 		CLK_CTRL_I2S_DIV_ENABLE | CLK_CTRL_SPDIF_DIV_ENABLE);
 	hdmi_audio_start(driver);
-	write32(driver->acodec + ACODEC_VOLUME, ACODEC_VOLUME_0_DB);
+	set_volume(driver, true);
 
 	update32(regs + AIU_MEM_958_CONTROL, 0,
 		MEM_958_FILL_ENABLE | MEM_958_EMPTY_ENABLE);
@@ -615,8 +637,7 @@ playback_stop(aiu_driver* driver)
 
 	addr_t regs = driver->registers;
 	hdmi_audio_stop(driver);
-	write32(driver->acodec + ACODEC_VOLUME,
-		ACODEC_VOLUME_0_DB | ACODEC_VOLUME_MUTE);
+	set_volume(driver, false);
 	update32(regs + AIU_958_CTRL, 0, SPDIF_CTRL_HOLD);
 	update32(regs + AIU_958_DCU_FF_CTRL, SPDIF_FIFO_ENABLE, 0);
 	update32(regs + AIU_MEM_958_CONTROL,
@@ -745,11 +766,45 @@ set_global_format(aiu_driver* driver, multi_format_info* data)
 }
 
 
+enum {
+	MIX_AV_OUTPUT = 1,
+	MIX_AV_LEFT,
+	MIX_AV_RIGHT,
+	MIX_AV_MUTE,
+	MIX_CONTROL_COUNT = MIX_AV_MUTE
+};
+
+
+/*!	Volume and mute of the analog output. HDMI and SPDIF have none in the
+	hardware; the system mixer sets theirs.
+*/
 static status_t
 list_mix_controls(aiu_driver* driver, multi_mix_control_info* data)
 {
-	// HDMI and SPDIF have no gain control; the system mixer sets the volume.
-	data->control_count = 0;
+	// The generic code makes room for these, but puts the caller's list in.
+	multi_mix_control* controls = data->controls;
+	memset(controls, 0, MIX_CONTROL_COUNT * sizeof(multi_mix_control));
+	for (int32 i = 0; i < MIX_CONTROL_COUNT; i++) {
+		controls[i].id = MIX_AV_OUTPUT + i;
+		controls[i].parent = i == 0 ? 0 : MIX_AV_OUTPUT;
+	}
+
+	controls[0].flags = B_MULTI_MIX_GROUP;
+	strlcpy(controls[0].name, "AV output", sizeof(controls[0].name));
+
+	for (int32 i = 1; i <= PLAYBACK_CHANNELS; i++) {
+		controls[i].flags = B_MULTI_MIX_GAIN;
+		controls[i].string = S_VOLUME;
+		controls[i].gain.min_gain = ACODEC_MIN_GAIN_DB;
+		controls[i].gain.max_gain = 0;
+		controls[i].gain.granularity = ACODEC_LEVEL_STEP_DB;
+	}
+	controls[2].master = MIX_AV_LEFT;
+
+	controls[3].flags = B_MULTI_MIX_ENABLE;
+	controls[3].string = S_MUTE;
+
+	data->control_count = MIX_CONTROL_COUNT;
 	return B_OK;
 }
 
@@ -771,6 +826,15 @@ list_mix_channels(aiu_driver* driver, multi_mix_channel_info* data)
 static status_t
 get_mix(aiu_driver* driver, multi_mix_value_info* data)
 {
+	MutexLocker locker(driver->lock);
+	for (int32 i = 0; i < data->item_count; i++) {
+		multi_mix_value& value = data->values[i];
+		if (value.id == MIX_AV_LEFT || value.id == MIX_AV_RIGHT) {
+			value.gain = (driver->level[value.id - MIX_AV_LEFT]
+				- ACODEC_MAX_LEVEL) * ACODEC_LEVEL_STEP_DB;
+		} else if (value.id == MIX_AV_MUTE)
+			value.enable = driver->muted;
+	}
 	return B_OK;
 }
 
@@ -778,6 +842,19 @@ get_mix(aiu_driver* driver, multi_mix_value_info* data)
 static status_t
 set_mix(aiu_driver* driver, multi_mix_value_info* data)
 {
+	MutexLocker locker(driver->lock);
+	for (int32 i = 0; i < data->item_count; i++) {
+		const multi_mix_value& value = data->values[i];
+		if (value.id == MIX_AV_LEFT || value.id == MIX_AV_RIGHT) {
+			// in this order, a gain that is not a number becomes the lowest
+			float gain = std::min(0.0f,
+				std::max((float)ACODEC_MIN_GAIN_DB, value.gain));
+			driver->level[value.id - MIX_AV_LEFT] = ACODEC_MAX_LEVEL
+				- (int32)(-gain / ACODEC_LEVEL_STEP_DB + 0.5f);
+		} else if (value.id == MIX_AV_MUTE)
+			driver->muted = value.enable;
+	}
+	set_volume(driver, driver->running);
 	return B_OK;
 }
 
@@ -905,12 +982,9 @@ unmap_hardware(aiu_driver* driver)
 		delete_area(driver->bufferArea);
 	if (driver->acodecArea >= 0)
 		delete_area(driver->acodecArea);
-	if (driver->hiuArea >= 0)
-		delete_area(driver->hiuArea);
 	if (driver->registerArea >= 0)
 		delete_area(driver->registerArea);
-	driver->bufferArea = driver->acodecArea = driver->hiuArea
-		= driver->registerArea = -1;
+	driver->bufferArea = driver->acodecArea = driver->registerArea = -1;
 }
 
 
@@ -966,9 +1040,6 @@ map_hardware(aiu_driver* driver)
 	driver->registerArea = map_registers(regs, regsLength, &driver->registers);
 	if (driver->registerArea < 0)
 		return driver->registerArea;
-	driver->hiuArea = map_registers(HIU_BASE, HIU_SIZE, &driver->hiu);
-	if (driver->hiuArea < 0)
-		return driver->hiuArea;
 	driver->acodecArea = map_registers(ACODEC_BASE, ACODEC_SIZE,
 		&driver->acodec);
 	if (driver->acodecArea < 0)
@@ -976,7 +1047,7 @@ map_hardware(aiu_driver* driver)
 
 	status = create_ring(driver);
 	if (status == B_OK)
-		status = enable_clocks(driver->hiu);
+		status = enable_clocks();
 	if (status == B_OK)
 		status = enable_outputs(driver);
 	return status;
@@ -1117,8 +1188,8 @@ aiu_init_driver(device_node* node, void** _driverCookie)
 		return B_NO_MEMORY;
 	memset(driver, 0, sizeof(*driver));
 	driver->node = node;
-	driver->registerArea = driver->hiuArea = driver->acodecArea
-		= driver->bufferArea = -1;
+	driver->registerArea = driver->acodecArea = driver->bufferArea = -1;
+	driver->level[0] = driver->level[1] = ACODEC_MAX_LEVEL;
 	mutex_init(&driver->lock, "meson_aiu");
 
 	*_driverCookie = driver;
