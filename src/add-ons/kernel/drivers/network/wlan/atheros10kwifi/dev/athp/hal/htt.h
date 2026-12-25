@@ -629,6 +629,35 @@ struct htt_rx_indication {
 	struct htt_rx_indication_mpdu_range mpdu_ranges[0];
 } __packed;
 
+/* Received frame from a chip without access to host memory (SDIO) */
+struct htt_rx_indication_hl {
+	struct htt_rx_indication_hdr hdr;
+	struct htt_rx_indication_ppdu ppdu;
+	struct htt_rx_indication_prefix prefix;
+	struct fw_rx_desc_hl fw_desc;
+
+	/*
+	 * %num_mpdu_ranges elements, then a &struct htt_hl_rx_desc of
+	 * %fw_desc.len bytes, then the 802.11 frame
+	 */
+	struct htt_rx_indication_mpdu_range mpdu_ranges[0];
+} __packed;
+
+/* The bits above are used for something else than on PCI */
+#define HTT_RX_INDICATION_HL_INFO0_EXT_TID_MASK (0x1F)
+#define HTT_RX_INDICATION_HL_INFO0_EXT_TID_LSB  (0)
+
+#define HTT_RX_DESC_HL_INFO_ENCRYPTED   0x00001000
+#define HTT_RX_DESC_HL_INFO_MCAST_BCAST 0x00010000
+
+struct htt_hl_rx_desc {
+	__le32 info; /* %HTT_RX_DESC_HL_INFO_ */
+	__le32 pn_31_0;
+	__le32 pn_63_32;
+	__le32 pn_95_64;
+	__le32 pn_127_96;
+} __packed;
+
 static inline struct htt_rx_indication_mpdu_range *
 		htt_rx_ind_get_mpdu_ranges(struct htt_rx_indication *rx_ind)
 {

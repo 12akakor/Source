@@ -3,7 +3,8 @@
  *
  * Copyright (c) 2015-2017 Adrian Chadd <adrian@FreeBSD.org>
  * Copyright (c) 2005-2011 Atheros Communications Inc.
- * Copyright (c) 2011-2013 Qualcomm Atheros, Inc.
+ * Copyright (c) 2011-2017 Qualcomm Atheros, Inc.
+ * Copyright (c) 2018, The Linux Foundation. All rights reserved.
  *
  * Permission to use, copy, modify, and distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -307,6 +308,10 @@ int ath10k_htt_rx_ring_refill(struct ath10k *ar)
 {
 	struct ath10k_htt *htt = &ar->htt;
 	int ret;
+
+	/* An SDIO chip sends the frames as messages */
+	if (ar->hif.bus == ATH10K_BUS_SDIO)
+		return 0;
 
 	ATHP_HTT_RX_LOCK(htt);
 	ret = ath10k_htt_rx_ring_fill_n(htt, (htt->rx_ring.fill_level -
@@ -2152,6 +2157,207 @@ static void ath10k_htt_rx_handler(struct ath10k_htt *htt,
 	taskqueue_enqueue(ar->workqueue, &htt->rx_replenish_task);
 }
 
+static void ath10k_htt_rx_sec_ind_hl(struct ath10k *ar,
+				     struct htt_security_indication *ev)
+{
+	struct ath10k_peer *peer = NULL;
+	u16 peer_id = __le16_to_cpu(ev->peer_id);
+
+	ATHP_DATA_LOCK(ar);
+	if (peer_id < ATH10K_MAX_NUM_PEER_IDS)
+		peer = ath10k_peer_find_by_id(ar, peer_id);
+	if (peer != NULL) {
+		peer->rx_sec_type[!!(ev->flags & HTT_SECURITY_IS_UNICAST)] =
+		    MS(ev->flags, HTT_SECURITY_TYPE);
+		memset(peer->rx_last_pn, 0, sizeof(peer->rx_last_pn));
+	}
+	ATHP_DATA_UNLOCK(ar);
+
+	if (peer == NULL)
+		ath10k_warn(ar, "sec ind for unknown peer id %d\n", peer_id);
+}
+
+/*
+ * Handle a frame that came in as a message (SDIO). Takes over skb.
+ *
+ * The firmware has decrypted the frame and removed the IV, and gives the packet
+ * number in the descriptor. The replay check has to be done after reordering,
+ * so for unicast QoS frames the IV is put back and net80211 does the check.
+ * Other frames are not reordered, they are checked here.
+ */
+static void ath10k_htt_rx_handler_hl(struct ath10k_htt *htt,
+				     struct athp_buf *skb)
+{
+	struct ath10k *ar = htt->ar;
+	struct ieee80211_rx_stats *status = &htt->rx_status;
+	struct htt_rx_indication_hl *rx;
+	struct htt_hl_rx_desc *rx_desc;
+	struct ieee80211_frame *wh;
+	struct ieee80211_node *ni;
+	struct ath10k_peer *peer = NULL;
+	u8 *data = mbuf_skb_data(skb->m);
+	u8 *iv, *qos;
+	u8 sec_type = HTT_SECURITY_NONE, range_status;
+	u16 peer_id;
+	u32 info;
+	u64 pn;
+	size_t len = mbuf_skb_len(skb->m);
+	size_t offset, hdr_len, extra = 0;
+	int num_mpdu_ranges, tid;
+	bool has_pn, first_msdu, add_iv, add_qos, replay = false;
+
+	ATHP_HTT_RX_LOCK_ASSERT(htt);
+
+	/* Everything up to and including the descriptor, then the frame */
+	offset = sizeof(struct htt_resp_hdr) + sizeof(*rx);
+	if (len < offset)
+		goto invalid;
+	rx = (struct htt_rx_indication_hl *)(data + sizeof(struct htt_resp_hdr));
+	num_mpdu_ranges = MS(__le32_to_cpu(rx->hdr.info1),
+			     HTT_RX_INDICATION_INFO1_NUM_MPDU_RANGES);
+	offset += num_mpdu_ranges * sizeof(rx->mpdu_ranges[0]);
+	rx_desc = (struct htt_hl_rx_desc *)(data + offset);
+	offset += rx->fw_desc.len;
+	if (num_mpdu_ranges == 0 || rx->fw_desc.len < sizeof(*rx_desc)
+	    || len < offset + sizeof(*wh))
+		goto invalid;
+	wh = (struct ieee80211_frame *)(data + offset);
+	hdr_len = ieee80211_anyhdrsize(wh);
+	if (len < offset + hdr_len)
+		goto invalid;
+
+	/* Linux has not seen more than one range either */
+	range_status = rx->mpdu_ranges[0].mpdu_range_status;
+	if ((rx->fw_desc.info0 & FW_RX_DESC_HL_INFO0_DISCARD) != 0
+	    || (range_status != HTT_RX_IND_MPDU_STATUS_OK
+		&& range_status != HTT_RX_IND_MPDU_STATUS_TKIP_MIC_ERR)) {
+		ath10k_dbg(ar, ATH10K_DBG_HTT, "htt rx drop, status %d\n",
+			   range_status);
+		goto drop;
+	}
+
+	peer_id = __le16_to_cpu(rx->hdr.peer_id);
+	tid = MS(rx->hdr.info0, HTT_RX_INDICATION_HL_INFO0_EXT_TID);
+	info = __le32_to_cpu(rx_desc->info);
+	pn = __le32_to_cpu(rx_desc->pn_31_0)
+	    | (u64)(__le32_to_cpu(rx_desc->pn_63_32) & 0xffff) << 32;
+	first_msdu = (rx->fw_desc.flags & FW_RX_DESC_FLAGS_FIRST_MSDU) != 0;
+
+	ATHP_DATA_LOCK(ar);
+	if (peer_id < ATH10K_MAX_NUM_PEER_IDS)
+		peer = ath10k_peer_find_by_id(ar, peer_id);
+	if (peer != NULL)
+		sec_type = peer->rx_sec_type[
+		    (info & HTT_RX_DESC_HL_INFO_MCAST_BCAST) == 0];
+	has_pn = first_msdu && (info & HTT_RX_DESC_HL_INFO_ENCRYPTED) != 0
+	    && (sec_type == HTT_SECURITY_AES_CCMP
+		|| sec_type == HTT_SECURITY_TKIP
+		|| sec_type == HTT_SECURITY_TKIP_NOMIC);
+	add_iv = has_pn && tid < WME_NUM_TID && IEEE80211_HAS_PROT(wh)
+	    && (info & HTT_RX_DESC_HL_INFO_MCAST_BCAST) == 0;
+	if (has_pn && !add_iv) {
+		replay = pn <= peer->rx_last_pn[tid];
+		if (!replay)
+			peer->rx_last_pn[tid] = pn;
+	}
+	ATHP_DATA_UNLOCK(ar);
+
+	if (peer == NULL || replay) {
+		ath10k_dbg(ar, ATH10K_DBG_HTT, "htt rx drop, peer %d %s\n",
+			   peer_id, replay ? "replay" : "unknown");
+		goto drop;
+	}
+
+	memset(status, 0, sizeof(*status));
+	ath10k_htt_rx_h_channel(ar, status, NULL, 0xffff);
+	status->r_flags |= IEEE80211_R_NF | IEEE80211_R_RSSI;
+	status->c_nf = ATH10K_DEFAULT_NOISE_FLOOR;
+	status->c_rssi = rx->ppdu.combined_rssi;
+	if (status->c_rssi == 0) {
+		/*
+		 * The SDIO firmware gives no signal strength here. Repeat the
+		 * average, which the beacons keep up to date, so that data
+		 * frames don't pull it to zero.
+		 */
+		ni = ieee80211_find_rxnode(&ar->sc_ic,
+		    (struct ieee80211_frame_min *)wh);
+		if (ni != NULL) {
+			if (ni->ni_avgrssi != IEEE80211_RSSI_DUMMY_MARKER)
+				status->c_rssi =
+				    IEEE80211_RSSI_GET(ni->ni_avgrssi);
+			ieee80211_free_node(ni);
+		}
+	}
+
+	status->c_pktflags = IEEE80211_RX_F_AMSDU;
+	if ((rx->fw_desc.flags & FW_RX_DESC_FLAGS_LAST_MSDU) == 0)
+		status->c_pktflags |= IEEE80211_RX_F_AMSDU_MORE;
+	if (range_status == HTT_RX_IND_MPDU_STATUS_TKIP_MIC_ERR)
+		status->c_pktflags |= IEEE80211_RX_F_FAIL_MMIC;
+
+	if (IEEE80211_HAS_PROT(wh)) {
+		status->c_pktflags |= IEEE80211_RX_F_DECRYPTED
+		    | IEEE80211_RX_F_MMIC_STRIP;
+		if (!add_iv) {
+			status->c_pktflags |= IEEE80211_RX_F_IV_STRIP;
+			wh->i_fc[1] &= ~IEEE80211_FC1_PROTECTED;
+		} else if (sec_type == HTT_SECURITY_AES_CCMP)
+			status->c_pktflags |= IEEE80211_RX_F_MIC_STRIP;
+		else
+			status->c_pktflags |= IEEE80211_RX_F_ICV_STRIP;
+	}
+
+	/*
+	 * Make room for the IV, and for the QoS field that tells net80211 the
+	 * tid, by moving the 802.11 header over the end of the descriptor.
+	 */
+	add_qos = IEEE80211_IS_DATA(wh) && !IEEE80211_IS_QOS(wh)
+	    && tid < WME_NUM_TID;
+	if (add_iv)
+		extra += IEEE80211_CCMP_HDR_LEN;
+	if (add_qos)
+		extra += sizeof(struct ieee80211_qosframe)
+		    - sizeof(struct ieee80211_frame);
+	memmove(data + offset - extra, data + offset, hdr_len);
+	offset -= extra;
+	wh = (struct ieee80211_frame *)(data + offset);
+
+	if (add_qos) {
+		wh->i_fc[0] |= IEEE80211_FC0_SUBTYPE_QOS_DATA;
+		qos = data + offset + hdr_len;
+		qos[0] = tid;
+		qos[1] = 0;
+		hdr_len += 2;
+	}
+	if (add_iv) {
+		iv = data + offset + hdr_len;
+		if (sec_type == HTT_SECURITY_AES_CCMP) {
+			iv[0] = pn;
+			iv[1] = pn >> 8;
+			iv[2] = 0;
+		} else {
+			iv[0] = pn >> 8;
+			iv[1] = 0;
+			iv[2] = pn;
+		}
+		/* net80211 finds a unicast key by node, not by the key id */
+		iv[3] = IEEE80211_WEP_EXTIV;
+		iv[4] = pn >> 16;
+		iv[5] = pn >> 24;
+		iv[6] = pn >> 32;
+		iv[7] = pn >> 40;
+	}
+
+	m_adj(skb->m, offset);
+	ath10k_process_rx(ar, status, skb);
+	return;
+
+invalid:
+	ath10k_warn(ar, "invalid htt rx message, length %zu\n", len);
+drop:
+	athp_freebuf(ar, &ar->buf_rx, skb);
+}
+
 static void ath10k_htt_rx_frag_handler(struct ath10k_htt *htt,
 				       struct htt_rx_fragment_indication *frag)
 {
@@ -2686,13 +2892,21 @@ void ath10k_htt_t2h_msg_handler(struct ath10k *ar, struct athp_buf *skb)
 			  __le16_to_cpu(ev->peer_id),
 			  !!(ev->flags & HTT_SECURITY_IS_UNICAST),
 			  MS(ev->flags, HTT_SECURITY_TYPE));
+		if (ar->hif.bus == ATH10K_BUS_SDIO)
+			ath10k_htt_rx_sec_ind_hl(ar, ev);
 		ath10k_compl_wakeup_one(&ar->install_key_done);
 		break;
 	}
 	case HTT_T2H_MSG_TYPE_RX_FRAG_IND: {
 		ath10k_dbg_dump(ar, ATH10K_DBG_HTT_DUMP, NULL, "htt event: ",
 				mbuf_skb_data(skb->m), mbuf_skb_len(skb->m));
-		ath10k_htt_rx_frag_handler(htt, &resp->rx_frag_ind);
+		/*
+		 * shortcut: fragmented frames are dropped on SDIO, port
+		 * ath10k_htt_rx_proc_rx_frag_ind_hl() from Linux when an
+		 * access point needs them.
+		 */
+		if (ar->hif.bus != ATH10K_BUS_SDIO)
+			ath10k_htt_rx_frag_handler(htt, &resp->rx_frag_ind);
 		break;
 	}
 	case HTT_T2H_MSG_TYPE_TEST:
@@ -2800,6 +3014,10 @@ static void ath10k_htt_txrx_compl_task(void *arg, int npending)
 	while ((skb = TAILQ_FIRST(&ah))) {
 		TAILQ_REMOVE(&ah, skb, next);
 		resp = (struct htt_resp *)mbuf_skb_data(skb->m);
+		if (ar->hif.bus == ATH10K_BUS_SDIO) {
+			ath10k_htt_rx_handler_hl(htt, skb);
+			continue;
+		}
 		ath10k_htt_rx_handler(htt, &resp->rx_ind);
 		TAILQ_INSERT_TAIL(&af, skb, next);
 	}

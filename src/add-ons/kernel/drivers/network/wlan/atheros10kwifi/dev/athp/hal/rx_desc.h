@@ -1220,4 +1220,16 @@ struct fw_rx_desc_base {
 	u8 info0;
 } __packed;
 
+#define FW_RX_DESC_HL_INFO0_DISCARD (1 << 0)
+
+#define FW_RX_DESC_FLAGS_FIRST_MSDU (1 << 0)
+#define FW_RX_DESC_FLAGS_LAST_MSDU  (1 << 1)
+
+struct fw_rx_desc_hl {
+	u8 info0; /* %FW_RX_DESC_HL_INFO0_ */
+	u8 version;
+	u8 len;
+	u8 flags; /* %FW_RX_DESC_FLAGS_ */
+} __packed;
+
 #endif /* _RX_DESC_H_ */
