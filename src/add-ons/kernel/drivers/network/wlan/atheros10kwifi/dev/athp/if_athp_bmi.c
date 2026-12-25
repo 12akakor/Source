@@ -128,6 +128,39 @@ ath10k_bmi_done(struct ath10k *ar)
 	return 0;
 }
 
+/*
+ * On SDIO the target info starts with its length, which may come after a
+ * sentinel. Read it in steps, as reading more than there is would hang.
+ */
+static int
+ath10k_bmi_exchange_target_info_sdio(struct ath10k *ar, struct bmi_cmd *cmd,
+    u32 cmdlen, union bmi_resp *resp, u32 *resplen)
+{
+	const u32 info_len = sizeof(resp->get_target_info);
+	u32 len = sizeof(__le32);
+	__le32 word;
+	int ret;
+
+	ret = ath10k_hif_exchange_bmi_msg(ar, cmd, cmdlen, &word, &len);
+	if (ret == 0 && __le32_to_cpu(word) == BMI_TARGET_VERSION_SENTINEL)
+		ret = ath10k_hif_exchange_bmi_msg(ar, NULL, 0, &word, &len);
+	if (ret)
+		return ret;
+
+	if (__le32_to_cpu(word) != info_len) {
+		ath10k_warn(ar, "unexpected target info length %u\n",
+		    __le32_to_cpu(word));
+		return -EINVAL;
+	}
+
+	resp->get_target_info.len = word;
+	len = info_len - sizeof(word);
+	ret = ath10k_hif_exchange_bmi_msg(ar, NULL, 0,
+	    (u8 *)resp + sizeof(word), &len);
+	*resplen = info_len;
+	return ret;
+}
+
 int
 ath10k_bmi_get_target_info(struct ath10k *ar,
     struct bmi_target_info *target_info)
@@ -147,7 +180,12 @@ ath10k_bmi_get_target_info(struct ath10k *ar,
 
 	cmd.id = __cpu_to_le32(BMI_GET_TARGET_INFO);
 
-	ret = ath10k_hif_exchange_bmi_msg(ar, &cmd, cmdlen, &resp, &resplen);
+	if (ar->hif.bus == ATH10K_BUS_SDIO)
+		ret = ath10k_bmi_exchange_target_info_sdio(ar, &cmd, cmdlen,
+		    &resp, &resplen);
+	else
+		ret = ath10k_hif_exchange_bmi_msg(ar, &cmd, cmdlen, &resp,
+		    &resplen);
 	if (ret) {
 		ath10k_warn(ar, "unable to get target info from device\n");
 		return ret;

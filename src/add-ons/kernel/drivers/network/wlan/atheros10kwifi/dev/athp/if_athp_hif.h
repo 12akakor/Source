@@ -56,6 +56,10 @@ struct ath10k_hif_ops {
 	/* Post BMI phase, after FW is loaded. Starts regular operation */
 	int (*start)(struct ath10k *ar);
 
+	/* Optional: called once the target has sent its HTC ready message,
+	 * before any service is connected */
+	int (*start_post)(struct ath10k *ar);
+
 	/* Clean up what start() did. This does not revert to BMI phase. If
 	 * desired so, call power_down() and power_up() */
 	void (*stop)(struct ath10k *ar);
@@ -129,6 +133,14 @@ static inline int ath10k_hif_exchange_bmi_msg(struct ath10k *ar,
 static inline int ath10k_hif_start(struct ath10k *ar)
 {
 	return ar->hif.ops->start(ar);
+}
+
+static inline int ath10k_hif_start_post(struct ath10k *ar)
+{
+	if (!ar->hif.ops->start_post)
+		return 0;
+
+	return ar->hif.ops->start_post(ar);
 }
 
 static inline void ath10k_hif_stop(struct ath10k *ar)

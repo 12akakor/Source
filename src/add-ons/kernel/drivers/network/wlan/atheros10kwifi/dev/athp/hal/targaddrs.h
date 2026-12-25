@@ -295,6 +295,9 @@ Fw Mode/SubMode Mask
 #define HI_OPTION_RADIO_RETENTION_DISABLE 0x08 /* Disable radio retention */
 #define HI_OPTION_EARLY_CFG_DONE    0x10 /* Early configuration is complete */
 
+/* The host can collect a crash dump over SDIO */
+#define HI_OPTION_SDIO_CRASH_DUMP_ENHANCEMENT_HOST 0x400
+
 #define HI_OPTION_RF_KILL_SHIFT     0x2
 #define HI_OPTION_RF_KILL_MASK      0x1
 
@@ -321,6 +324,12 @@ Fw Mode/SubMode Mask
 #define HI_ACS_FLAGS_USE_WWAN       (1 << 1)
 /* Use test VAP */
 #define HI_ACS_FLAGS_TEST_VAP       (1 << 2)
+/* SDIO firmware uses the same bits for what the host asks for... */
+#define HI_ACS_FLAGS_SDIO_SWAP_MAILBOX_SET    (1 << 0)
+#define HI_ACS_FLAGS_SDIO_REDUCE_TX_COMPL_SET (1 << 1)
+#define HI_ACS_FLAGS_ALT_DATA_CREDIT_SIZE     (1 << 2)
+/* ... and these for its answer */
+#define HI_ACS_FLAGS_SDIO_SWAP_MAILBOX_FW_ACK (1 << 16)
 
 /*
  * CONSOLE FLAGS
@@ -451,6 +460,9 @@ Fw Mode/SubMode Mask
 
 #define QCA6174_BOARD_DATA_SZ     8192
 #define QCA6174_BOARD_EXT_DATA_SZ 0
+
+#define QCA9377_BOARD_DATA_SZ     QCA6174_BOARD_DATA_SZ
+#define QCA9377_BOARD_EXT_DATA_SZ 0
 
 #define QCA99X0_BOARD_DATA_SZ	  12288
 #define QCA99X0_BOARD_EXT_DATA_SZ 0

@@ -195,6 +195,22 @@ static const struct ath10k_hw_params ath10k_hw_params_list[] = {
 			.board_ext_size = QCA99X0_BOARD_EXT_DATA_SZ,
 		},
 	},
+	{
+		.id = QCA9377_HW_1_1_DEV_VERSION,
+		.bus = ATH10K_BUS_SDIO,
+		.name = "qca9377 hw1.1 sdio",
+		.patch_load_addr = QCA9377_HW_1_0_PATCH_LOAD_ADDR,
+		.uart_pin = 19,
+		.otp_exe_param = 0,
+		.channel_counters_freq_hz = 88000,
+		.fw = {
+			/* the OTP program is part of the firmware file */
+			.dir = QCA9377_HW_1_0_SDIO_FW_DIR,
+			.board = QCA9377_HW_1_0_BOARD_DATA_FILE,
+			.board_size = QCA9377_BOARD_DATA_SZ,
+			.board_ext_size = QCA9377_BOARD_EXT_DATA_SZ,
+		},
+	},
 };
 
 static const char *const ath10k_core_fw_feature_str[] = {
@@ -1201,6 +1217,10 @@ ath10k_init_uart(struct ath10k *ar)
 		return ret;
 	}
 
+	/* The QCA9377 firmware needs the pin also when it prints nothing */
+	if (!uart_print && ar->hif.bus == ATH10K_BUS_SDIO)
+		return ath10k_bmi_write32(ar, hi_dbg_uart_txpin,
+		    ar->hw_params.uart_pin);
 	if (!uart_print)
 		return 0;
 
@@ -1227,6 +1247,45 @@ ath10k_init_uart(struct ath10k *ar)
 	return 0;
 }
 
+/*
+ * Tell the firmware how the host uses the SDIO mailbox.
+ *
+ * shortcut: the firmware reports every frame it has sent, set
+ * HI_ACS_FLAGS_SDIO_REDUCE_TX_COMPL_SET and do credits for HTT frames as Linux
+ * does when transmitting is too slow.
+ */
+static int
+ath10k_init_sdio(struct ath10k *ar)
+{
+	u32 param = 0;
+	int ret;
+
+	/* the block size of the mailbox; ATHP_SDIO_BLOCK_SIZE */
+	ret = ath10k_bmi_write32(ar, hi_mbox_io_block_sz, 256);
+	if (ret)
+		return ret;
+
+	ret = ath10k_bmi_write32(ar, hi_mbox_isr_yield_limit, 99);
+	if (ret)
+		return ret;
+
+	ret = ath10k_bmi_read32(ar, hi_acs_flags, &param);
+	if (ret)
+		return ret;
+	param |= HI_ACS_FLAGS_SDIO_SWAP_MAILBOX_SET;
+	param &= ~(HI_ACS_FLAGS_SDIO_REDUCE_TX_COMPL_SET |
+	    HI_ACS_FLAGS_ALT_DATA_CREDIT_SIZE);
+	ret = ath10k_bmi_write32(ar, hi_acs_flags, param);
+	if (ret)
+		return ret;
+
+	ret = ath10k_bmi_read32(ar, hi_option_flag2, &param);
+	if (ret)
+		return ret;
+	param |= HI_OPTION_SDIO_CRASH_DUMP_ENHANCEMENT_HOST;
+	return ath10k_bmi_write32(ar, hi_option_flag2, param);
+}
+
 static int
 ath10k_init_hw_params(struct ath10k *ar)
 {
@@ -1236,7 +1295,8 @@ ath10k_init_hw_params(struct ath10k *ar)
 	for (i = 0; i < ARRAY_SIZE(ath10k_hw_params_list); i++) {
 		hw_params = &ath10k_hw_params_list[i];
 
-		if (hw_params->id == ar->target_version)
+		if (hw_params->id == ar->target_version &&
+		    hw_params->bus == ar->hif.bus)
 			break;
 	}
 
@@ -1431,6 +1491,11 @@ ath10k_core_init_firmware_features(struct ath10k *ar)
 		ar->max_num_vdevs = TARGET_TLV_NUM_VDEVS;
 		ar->max_num_tdls_vdevs = TARGET_TLV_NUM_TDLS_VDEVS;
 		ar->htt.max_num_pending_tx = TARGET_TLV_NUM_MSDU_DESC;
+		if (ar->hif.bus == ATH10K_BUS_SDIO) {
+			ar->max_num_peers = TARGET_QCA9377_HL_NUM_PEERS;
+			ar->htt.max_num_pending_tx =
+			    TARGET_TLV_NUM_MSDU_DESC_HL;
+		}
 		ar->wow.max_num_patterns = TARGET_TLV_NUM_WOW_PATTERNS;
 		ar->fw_stats_req_mask = WMI_STAT_PDEV | WMI_STAT_VDEV |
 			WMI_STAT_PEER;
@@ -1523,6 +1588,14 @@ ath10k_core_start(struct ath10k *ar, enum ath10k_firmware_mode mode)
 	if (status)
 		goto err;
 
+	if (ar->hif.bus == ATH10K_BUS_SDIO) {
+		status = ath10k_init_sdio(ar);
+		if (status) {
+			ath10k_err(ar, "failed to init SDIO: %d\n", status);
+			goto err;
+		}
+	}
+
 	ar->htc.htc_ops.target_send_suspend_complete =
 		ath10k_send_suspend_complete;
 
@@ -1569,6 +1642,12 @@ ath10k_core_start(struct ath10k *ar, enum ath10k_firmware_mode mode)
 	status = ath10k_htc_wait_target(&ar->htc);
 	if (status) {
 		ath10k_err(ar, "failed to connect to HTC: %d\n", status);
+		goto err_hif_stop;
+	}
+
+	status = ath10k_hif_start_post(ar);
+	if (status) {
+		ath10k_err(ar, "failed to finish the HIF start: %d\n", status);
 		goto err_hif_stop;
 	}
 

@@ -92,6 +92,7 @@ struct ath10k_htc {
 	int total_transmit_credits;
 	struct ath10k_htc_svc_tx_credits service_tx_alloc[ATH10K_HTC_EP_COUNT];
 	int target_credit_size;
+	int max_msgs_per_htc_bundle; /* 0 if the target does not bundle */
 };
 
 #define	ATHP_HTC_TX_LOCK_INIT(ht) \

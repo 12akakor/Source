@@ -14,12 +14,31 @@
 #include <net80211/ieee80211_var.h>
 
 
-HAIKU_FBSD_WLAN_DRIVER_GLUE(atheros10kwifi, athp, pci)
+extern driver_t* DRIVER_MODULE_NAME(athp, pci);
+extern driver_t* DRIVER_MODULE_NAME(athp_sdio, sdio);
+
+HAIKU_FBSD_WLAN_DRIVERS_GLUE(atheros10kwifi)
 NO_HAIKU_FBSD_MII_DRIVER();
 NO_HAIKU_REENABLE_INTERRUPTS();
 HAIKU_DRIVER_REQUIREMENTS(FBSD_WLAN);
 HAIKU_FIRMWARE_VERSION(0);
 NO_HAIKU_FIRMWARE_NAME_MAP();
+
+
+void
+__haiku_init_hardware()
+{
+	driver_t *pci_drivers[] = {
+		DRIVER_MODULE_NAME(athp, pci),
+		NULL
+	};
+	driver_t *sdio_drivers[] = {
+		DRIVER_MODULE_NAME(athp_sdio, sdio),
+		NULL
+	};
+	_fbsd_init_hardware_pci(pci_drivers);
+	_fbsd_init_hardware_sdio(sdio_drivers);
+}
 
 
 int

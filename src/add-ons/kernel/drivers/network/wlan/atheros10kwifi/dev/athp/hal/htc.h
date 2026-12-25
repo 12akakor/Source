@@ -52,8 +52,17 @@ enum ath10k_htc_tx_flags {
 };
 
 enum ath10k_htc_rx_flags {
+	ATH10K_HTC_FLAG_RECV_1MORE_BLOCK = 0x01,
 	ATH10K_HTC_FLAG_TRAILER_PRESENT = 0x02,
+	ATH10K_HTC_FLAG_BUNDLE_EXTRA_MASK = 0x0C,
 	ATH10K_HTC_FLAG_BUNDLE_MASK     = 0xF0
+};
+
+/* The most messages the target may put in one bundle */
+#define ATH10K_HTC_MAX_MSGS_PER_BUNDLE 32
+
+enum ath10k_htc_setup_complete_flags {
+	ATH10K_HTC_SETUP_COMPLETE_FLAGS_RX_BNDL_EN = 1
 };
 
 struct ath10k_htc_hdr {
@@ -171,7 +180,10 @@ struct ath10k_htc_msg {
 
 enum ath10k_ath10k_htc_record_id {
 	ATH10K_HTC_RECORD_NULL    = 0,
-	ATH10K_HTC_RECORD_CREDITS = 1
+	ATH10K_HTC_RECORD_CREDITS = 1,
+	/* only when the target has a mailbox (SDIO) */
+	ATH10K_HTC_RECORD_LOOKAHEAD = 2,
+	ATH10K_HTC_RECORD_LOOKAHEAD_BUNDLE = 3
 };
 
 struct ath10k_ath10k_htc_record_hdr {
@@ -188,10 +200,29 @@ struct ath10k_htc_credit_report {
 	u8 pad1;
 } __packed;
 
+/* The first bytes of the next message in the mailbox */
+struct ath10k_htc_lookahead_report {
+	u8 pre_valid;
+	u8 pad0;
+	u8 pad1;
+	u8 pad2;
+	u8 lookahead[4];
+	u8 post_valid; /* ~pre_valid if lookahead is valid */
+	u8 pad3;
+	u8 pad4;
+	u8 pad5;
+} __packed;
+
+struct ath10k_htc_lookahead_bundle {
+	u8 lookahead[4];
+} __packed;
+
 struct ath10k_htc_record {
 	struct ath10k_ath10k_htc_record_hdr hdr;
 	union {
 		struct ath10k_htc_credit_report credit_report[0];
+		struct ath10k_htc_lookahead_report lookahead_report[0];
+		struct ath10k_htc_lookahead_bundle lookahead_bundle[0];
 		u8 pauload[0];
 	};
 } __packed __aligned(4);
