@@ -76,6 +76,15 @@ const rgb_color kWhite 	= { 255,255,255,0 };
 const rgb_color kGray 	= { 220,220,220,0 };
 
 
+static BString
+margin_text(float points, float unitValue)
+{
+	BString text;
+	text << points / unitValue;
+	return text;
+}
+
+
 PageView::PageView()
 : BView("pageView", B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE)
 , fPageWidth(0)
@@ -341,6 +350,20 @@ MarginView::Unit() const
 
 
 /**
+ * SetUnit, shows the margins in another unit
+ *
+ * @param unit, the unit to change to
+ * @return void
+ */
+void
+MarginView::SetUnit(MarginUnit unit)
+{
+	fUnitMenu->ItemAt(unit)->SetMarked(true);
+	_SetMarginUnit(unit);
+}
+
+
+/**
  * UpdateView, recalculate and redraw the view
  *
  * @param msg is a message to the calculate size to tell which field caused
@@ -430,6 +453,7 @@ MarginView::_ConstructGUI()
 
 	BPopUpMenu *menu = new BPopUpMenu("units");
 	BMenuField *units = new BMenuField("units", "Units:", menu);
+	fUnitMenu = menu;
 
 	BMenuItem *item;
 	// Construct menu items
@@ -524,84 +548,29 @@ MarginView::_SetMarginUnit(MarginUnit unit)
 		return;
 	}
 
-	// set the units Format
+	// The fields are rounded, so a margin that was not edited keeps its value.
+	BRect margin = Margin();
+	if (margin_text(fMargins.top, fUnitValue) == fTop->Text())
+		margin.top = fMargins.top;
+	if (margin_text(fMargins.left, fUnitValue) == fLeft->Text())
+		margin.left = fMargins.left;
+	if (margin_text(fMargins.right, fUnitValue) == fRight->Text())
+		margin.right = fMargins.right;
+	if (margin_text(fMargins.bottom, fUnitValue) == fBottom->Text())
+		margin.bottom = fMargins.bottom;
+
+	fMargins = margin;
 	fUnitValue = kUnitFormat[unit];
-
-	// convert the field text to values
-	float top = atof(fTop->Text());
-	float right = atof(fRight->Text());
-	float left = atof(fLeft->Text());
-	float bottom = atof(fBottom->Text());
-
-	// convert to target units
-	switch (fMarginUnit)
-	{
-		case kUnitInch:
-			// convert to points
-			top *= kInchUnits;
-			right *= kInchUnits;
-			left *= kInchUnits;
-			bottom *= kInchUnits;
-			// check for target unit is cm
-			if (unit == kUnitCM) {
-				top /= kCMUnits;
-				right /= kCMUnits;
-				left /= kCMUnits;
-				bottom /= kCMUnits;
-			}
-			break;
-		case kUnitCM:
-			// convert to points
-			top *= kCMUnits;
-			right *= kCMUnits;
-			left *= kCMUnits;
-			bottom *= kCMUnits;
-			// check for target unit is inches
-			if (unit == kUnitInch) {
-				top /= kInchUnits;
-				right /= kInchUnits;
-				left /= kInchUnits;
-				bottom /= kInchUnits;
-			}
-			break;
-		case kUnitPoint:
-			// check for target unit is cm
-			if (unit == kUnitCM) {
-				top /= kCMUnits;
-				right /= kCMUnits;
-				left /= kCMUnits;
-				bottom /= kCMUnits;
-			}
-			// check for target unit is inches
-			if (unit == kUnitInch) {
-				top /= kInchUnits;
-				right /= kInchUnits;
-				left /= kInchUnits;
-				bottom /= kInchUnits;
-			}
-			break;
-	}
 	fMarginUnit = unit;
 
 	// lock Window since these changes are from another thread
 	Window()->Lock();
 
 	// set the fields to new units
-	BString str;
-	str << top;
-	fTop->SetText(str.String());
-
-	str = "";
-	str << left;
-	fLeft->SetText(str.String());
-
-	str = "";
-	str << right;
-	fRight->SetText(str.String());
-
-	str = "";
-	str << bottom;
-	fBottom->SetText(str.String());
+	fTop->SetText(margin_text(margin.top, fUnitValue));
+	fLeft->SetText(margin_text(margin.left, fUnitValue));
+	fRight->SetText(margin_text(margin.right, fUnitValue));
+	fBottom->SetText(margin_text(margin.bottom, fUnitValue));
 
 	// update UI
 	Invalidate();
