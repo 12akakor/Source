@@ -73,6 +73,19 @@ data = bytearray(open(sys.argv[1], "rb").read())
 data[1024 + 0x40] ^= 1	# the checksum no longer matches
 open(sys.argv[2].replace("corrupt", "badsum"), "wb").write(data)
 PY
+# the root directory turned into a regular file
+python3 - "$out/inline.erofs" "$out/rootfile.erofs" <<'PY'
+import struct, sys
+data = bytearray(open(sys.argv[1], "rb").read())
+data[1024 + 8] &= 0xfe	# no checksum
+nid, = struct.unpack_from("<H", data, 1024 + 14)
+meta, = struct.unpack_from("<I", data, 1024 + 40)
+offset = (meta << data[1024 + 12]) + nid * 32 + 4
+mode, = struct.unpack_from("<H", data, offset)
+assert mode & 0o170000 == 0o040000, oct(mode)
+struct.pack_into("<H", data, offset, 0o100000 | (mode & 0o7777))
+open(sys.argv[2], "wb").write(data)
+PY
 # cut off in the middle of a block, among the inodes at the end
 head -c -112640 "$out/inline.erofs" > "$out/truncated.erofs"
 cp "$here/test-erofs.sh" "$out/"
