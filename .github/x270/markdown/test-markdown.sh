@@ -36,6 +36,18 @@ grep -q '&lt;script&gt;' /tmp/md-unsafe.html \
 	&& pass "no script or javascript: link in the HTML" \
 	|| { sed 's/^/  /' /tmp/md-unsafe.html; bad "no script or javascript: link in the HTML"; }
 
+# translate takes the hint from the file name, so the data is checked, too
+cp /boot/system/lib/libbe.so /tmp/md-binary.md
+rm -f /tmp/md-binary.html
+translate /tmp/md-binary.md /tmp/md-binary.html HTML >/dev/null 2>&1
+[ ! -s /tmp/md-binary.html ] && pass "a binary file named .md is refused" \
+	|| bad "a binary file named .md is refused"
+head -c 17000000 /dev/zero | tr '\0' 'x' > /tmp/md-large.md
+rm -f /tmp/md-large.html
+translate /tmp/md-large.md /tmp/md-large.html HTML >/dev/null 2>&1
+[ ! -s /tmp/md-large.html ] && pass "a file over 16 MiB is refused" \
+	|| bad "a file over 16 MiB is refused"
+
 # the type the registrar gives a .md file: text/plain, so only the name
 # tells it is Markdown
 cp documents/features.md /tmp/md-typed.md
