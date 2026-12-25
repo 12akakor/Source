@@ -56,6 +56,10 @@ int		sdio_write_bytes(struct sdio_func* func, uint32_t addr,
 
 int		sdio_enable_func(struct sdio_func* func);
 int		sdio_disable_func(struct sdio_func* func);
+/* Switches the card off and on, EOPNOTSUPP if the controller can't. All
+ * functions of the card are as after power on, and have no block size. Only
+ * without an interrupt handler. */
+int		sdio_reset_card(struct sdio_func* func);
 int		sdio_set_block_size(struct sdio_func* func, uint16_t size);
 uint16_t sdio_get_block_size(struct sdio_func* func);
 

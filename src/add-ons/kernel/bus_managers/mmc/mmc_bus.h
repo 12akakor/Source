@@ -193,6 +193,7 @@ public:
 									uint32_t blockCount, uint32_t blockSize);
 				status_t		SetCardInterrupt(void (*handler)(void*),
 									void* cookie);
+				status_t		ResetSdioCard(uint16_t* _rca);
 
 				void			SetClock(int frequency);
 				void			SetBusWidth(int width);
@@ -228,7 +229,7 @@ private:
 				void			_PublishCard(const card_info& card);
 				void			_RegisterCard(const card_info& card);
 				void			_InitialScanDone();
-				bool			_ProbeSDIO();
+				bool			_ProbeSDIO(bool publish = true);
 				void			_SwitchSdioHighSpeed();
 				status_t		_ReadScr(uint16_t rca, uint8_t* scr);
 				status_t		_SwitchFunction(uint16_t rca, bool set,

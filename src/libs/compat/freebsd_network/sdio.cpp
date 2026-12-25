@@ -257,6 +257,28 @@ sdio_disable_func(struct sdio_func* func)
 }
 
 
+/*!	shortcut: the address of the card is only updated for this function, which
+	needs a shared one once two drivers use functions of the same card.
+*/
+extern "C" int
+sdio_reset_card(struct sdio_func* func)
+{
+	if (func->interruptThread >= 0)
+		return EBUSY;
+
+	uint16 rca;
+	status_t status = func->mmc->sdio_reset(func->node, func->busCookie, &rca);
+	if (status == B_NOT_SUPPORTED)
+		return EOPNOTSUPP;
+	if (status != B_OK)
+		return EIO;
+
+	func->rca = rca;
+	func->blockSize = 0;
+	return 0;
+}
+
+
 /*!	Sets the I/O block size of the function in its FBR (6.10). */
 extern "C" int
 sdio_set_block_size(struct sdio_func* func, uint16_t size)

@@ -197,6 +197,10 @@ typedef struct mmc_bus_interface {
 		// handler does not run and is not called again. The handler runs in
 		// interrupt context with a spinlock held: it must not block.
 		// May be NULL.
+	status_t (*power_cycle)(void* controller);
+		// Switch the card off and on again. The bus manager has set the
+		// identification clock and the 1 bit bus, and starts the card up
+		// again afterwards. May be NULL.
 } mmc_bus_interface;
 
 
@@ -239,6 +243,12 @@ typedef struct mmc_device_interface {
 	status_t (*sdio_set_interrupt_handler)(device_node* controller,
 		void* cookie, void (*handler)(void*), void* data);
 		// See mmc_bus_interface::set_card_interrupt
+	status_t (*sdio_reset)(device_node* controller, void* cookie,
+		uint16_t* _rca);
+		// Switch an SDIO card off and on, and start it up again. _rca gets its
+		// new address. All its functions lose their state, and none may have
+		// an interrupt handler set. B_NOT_SUPPORTED if the controller can't
+		// switch the card.
 } mmc_device_interface;
 
 

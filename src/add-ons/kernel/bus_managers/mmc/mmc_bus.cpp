@@ -399,6 +399,40 @@ MMCBus::SetCardInterrupt(void (*handler)(void*), void* cookie)
 }
 
 
+/*!	Switches the SDIO card off and on and initializes it again, as its function
+	drivers may have no other way to restart the chip. The nodes of the
+	functions stay.
+*/
+status_t
+MMCBus::ResetSdioCard(uint16_t* _rca)
+{
+	if (fController->power_cycle == NULL)
+		return B_NOT_SUPPORTED;
+	if (fCardType != CARD_TYPE_SDIO)
+		return B_NOT_ALLOWED;
+
+	SetClock(400);
+	SetBusWidth(1);
+	status_t status = fController->power_cycle(fCookie);
+	if (status != B_OK)
+		return status;
+
+	// the card has forgotten its address
+	fActiveDevice = 0;
+	ExecuteCommand(0, GO_IDLE_STATE, 0, NULL);
+	snooze(30000);
+	if (!_ProbeSDIO(false) || fSdioRca == 0) {
+		ERROR("SDIO card did not come back after the reset\n");
+		return B_IO_ERROR;
+	}
+	SetClock(25000);
+	_SwitchSdioHighSpeed();
+
+	*_rca = fSdioRca;
+	return B_OK;
+}
+
+
 /*!	Walks the CIS at \a cisPointer for the CISTPL_MANFID tuple (SDIO
 	Simplified Specification 3.00, 16.7.1).
 */
@@ -594,8 +628,9 @@ MMCBus::_SwitchSdHighSpeed(const card_info& card)
 
 
 bool
-MMCBus::_ProbeSDIO()
+MMCBus::_ProbeSDIO(bool publish)
 {
+	fSdioRca = 0;
 	uint32_t ocr = 0;
 	status_t status = ExecuteCommand(0, SDIO_IO_SEND_OP_COND, 0, &ocr);
 	if (status == B_BUSY) {
@@ -702,6 +737,9 @@ MMCBus::_ProbeSDIO()
 	fSdioHighSpeedSupported
 		= _ReadDirect(rca, 0, kBusSpeedSelect, &speed) == B_OK
 			&& (speed & 0x01) != 0;
+
+	if (!publish)
+		return true;
 
 	for (uint8_t function = 1; function <= functions; function++) {
 		// FBR (6.10): the standard interface code is in the low nibble of
