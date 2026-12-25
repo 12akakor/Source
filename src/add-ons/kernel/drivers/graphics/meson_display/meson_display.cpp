@@ -52,9 +52,13 @@
 	the PHY settings. The transmitter comes from NetBSD, the numbers of the
 	others from what U-Boot's drivers/video/meson programs.
 
-	shortcut: one mode at a time on one screen, no hotplug, display power or
-	hardware cursor, add them once the mode change is known to work on real
-	hardware.
+	Hot plug and display power follow the bcm2711_display driver.
+
+	shortcut: no hardware cursor, page flipping or retrace semaphore, add them
+	once the mode change is known to work on real hardware.
+
+	shortcut: the firmware's choice of HDMI or DVI stays when another display
+	is connected, choose by the EDID once someone uses a DVI display.
 */
 
 
@@ -177,6 +181,10 @@
 #define		CAV_LUT_WRITE				(2u << 8)
 #define CANVAS_ALIGNMENT			32
 
+// Amlogic's wrapper of the transmitter, page 345
+#define HDMITX_TOP_STAT0			0x00e
+#define		TOP_STAT0_CONNECTED			(1u << 0)	// filtered HPD level
+
 // DesignWare HDMI TX, 8 bit registers, from NetBSD's dw_hdmi.c
 #define HDMI_IH_I2CM_STAT0			0x0105
 #define		IH_I2CM_DONE				(1u << 1)
@@ -228,6 +236,11 @@ struct display_info {
 	display_mode		currentMode;
 		// the shared info has a copy for the accelerant: userland can map it
 		// writable, so the driver never reads anything back from it
+	bool				outputOn;
+	bool				hotplugLevel;	// the last sample
+	bool				connected;		// two samples in a row agreed
+	uint32				edidLength;
+	uint8				edid[2 * EDID_BLOCK_SIZE];
 };
 
 
@@ -555,6 +568,28 @@ bytes_per_row(uint32 width)
 }
 
 
+static void
+stop_output(const display_info& info)
+{
+	update32(info.hiu + HHI_HDMI_PHY_CNTL1,
+		HDMI_PHY_FIFO_CLOCK_ENABLE | HDMI_PHY_RESET, 0);
+}
+
+
+static void
+start_output(const display_info& info, uint32 pixelClock)
+{
+	start_phy(info, pixelClock);
+
+	// The TMDS reset needs the frame composer written again, four times on
+	// some versions (NetBSD's dwhdmi_mc_init()).
+	dwc_write(HDMI_MC_SWRSTZ, 0xff & ~MC_SWRSTZ_TMDS);
+	uint32 config = dwc_read(HDMI_FC_INVIDCONF);
+	for (int32 i = 0; i < 4; i++)
+		dwc_write(HDMI_FC_INVIDCONF, config);
+}
+
+
 /*!	Stops the output, changes the mode and starts it again. The output is
 	also started if the PLL does not lock, for the caller to try another mode.
 */
@@ -562,8 +597,7 @@ static status_t
 program_mode(const display_info& info, const display_timing& timing,
 	const frame_buffer& buffer)
 {
-	update32(info.hiu + HHI_HDMI_PHY_CNTL1,
-		HDMI_PHY_FIFO_CLOCK_ENABLE | HDMI_PHY_RESET, 0);
+	stop_output(info);
 	write32(info.vpu + ENCP_VIDEO_EN, 0);
 
 	status_t status = set_pixel_clock(info, timing.pixel_clock);
@@ -572,14 +606,7 @@ program_mode(const display_info& info, const display_timing& timing,
 		bytes_per_row(timing.h_display));
 
 	write32(info.vpu + ENCP_VIDEO_EN, 1);
-	start_phy(info, timing.pixel_clock);
-
-	// The TMDS reset needs the frame composer written again, four times on
-	// some versions (NetBSD's dwhdmi_mc_init()).
-	dwc_write(HDMI_MC_SWRSTZ, 0xff & ~MC_SWRSTZ_TMDS);
-	uint32 config = dwc_read(HDMI_FC_INVIDCONF);
-	for (int32 i = 0; i < 4; i++)
-		dwc_write(HDMI_FC_INVIDCONF, config);
+	start_output(info, timing.pixel_clock);
 	return status;
 }
 
@@ -639,8 +666,40 @@ update_mode(display_info& info, const display_mode& mode, uint32 bytesPerRow)
 }
 
 
-/*!	Changes the mode. The buffer is replaced by a larger one if the mode needs
-	it. If the mode does not come up, the previous one is set again.
+static void
+set_output_on(display_info& info, bool on)
+{
+	info.outputOn = on;
+	info.sharedInfo->dpms_mode = on ? B_DPMS_ON : B_DPMS_OFF;
+}
+
+
+/*!	Any mode but B_DPMS_ON takes the signal off the cable, for the display to
+	go to sleep. The encoder keeps running.
+*/
+static status_t
+change_dpms_mode(display_info& info, uint32 mode)
+{
+	if (mode != B_DPMS_ON && mode != B_DPMS_STAND_BY && mode != B_DPMS_SUSPEND
+		&& mode != B_DPMS_OFF) {
+		return B_BAD_VALUE;
+	}
+	bool on = mode == B_DPMS_ON;
+	if (on == info.outputOn)
+		return B_OK;
+	if (on)
+		start_output(info, info.currentMode.timing.pixel_clock);
+	else
+		stop_output(info);
+	set_output_on(info, on);
+	return B_OK;
+}
+
+
+/*!	Changes the mode, and turns the output on. If the mode needs a larger
+	buffer, it gets one for the largest mode: after some uptime there may not
+	be enough contiguous memory for yet another. If the mode does not come
+	up, the previous one is set again.
 */
 static status_t
 change_mode(display_info& info, const display_mode& target)
@@ -652,14 +711,19 @@ change_mode(display_info& info, const display_mode& target)
 		return B_BAD_VALUE;
 	}
 	if (memcmp(&timing, &info.currentMode.timing, sizeof(timing)) == 0)
-		return B_OK;
+		return change_dpms_mode(info, B_DPMS_ON);
 
 	uint32 bytesPerRow = bytes_per_row(timing.h_display);
 	frame_buffer buffer = info.buffer;
 	bool newBuffer = (size_t)bytesPerRow * timing.v_display > buffer.size;
 	if (newBuffer) {
 		status_t status = create_buffer(buffer,
-			(size_t)bytesPerRow * timing.v_display);
+			(size_t)bytes_per_row(MESON_DISPLAY_MAX_WIDTH)
+				* MESON_DISPLAY_MAX_HEIGHT);
+		if (status != B_OK) {
+			status = create_buffer(buffer,
+				(size_t)bytesPerRow * timing.v_display);
+		}
 		if (status != B_OK) {
 			ERROR("no frame buffer for %ux%u: %s\n", timing.h_display,
 				timing.v_display, strerror(status));
@@ -668,6 +732,7 @@ change_mode(display_info& info, const display_mode& target)
 	}
 
 	status_t status = program_mode(info, timing, buffer);
+	set_output_on(info, true);
 	if (status != B_OK) {
 		ERROR("the PLL does not lock at %" B_PRIu32 " kHz\n",
 			timing.pixel_clock);
@@ -688,6 +753,57 @@ change_mode(display_info& info, const display_mode& target)
 	INFO("%ux%u, %" B_PRIu32 " kHz\n", timing.h_display, timing.v_display,
 		timing.pixel_clock);
 	return B_OK;
+}
+
+
+//	#pragma mark - hot plug
+
+
+static void
+set_edid(display_info& info, const uint8* edid, uint32 length)
+{
+	info.edidLength = length;
+	memcpy(info.edid, edid, length);
+	info.sharedInfo->edid_length = length;
+	memcpy(info.sharedInfo->edid, edid, length);
+}
+
+
+static inline bool
+read_hotplug_level()
+{
+	return (sTransmitter->read(MESON_HDMITX_TOP, HDMITX_TOP_STAT0)
+		& TOP_STAT0_CONNECTED) != 0;
+}
+
+
+/*!	Follows the hot plug level, app_server asks once a second. The output
+	keeps running without a display. When one is connected whose EDID
+	differs, the accelerant makes a new mode list, and app_server sets the
+	mode stored for the display or its preferred one.
+*/
+static void
+update_displays(display_info& info)
+{
+	bool level = read_hotplug_level();
+	bool stable = level == info.hotplugLevel;
+	info.hotplugLevel = level;
+	if (!info.outputOn || !stable || level == info.connected)
+		return;
+	info.connected = level;
+	INFO("display %s\n", level ? "connected" : "disconnected");
+	if (!level)
+		return;
+
+	uint8 edid[2 * EDID_BLOCK_SIZE];
+	uint32 length = read_edid(edid);
+	if (length == 0 || (length == info.edidLength
+			&& memcmp(edid, info.edid, length) == 0)) {
+		return;
+	}
+	set_edid(info, edid, length);
+	info.sharedInfo->edid_generation++;
+	INFO("another display, EDID %" B_PRIu32 " bytes\n", length);
 }
 
 
@@ -767,7 +883,7 @@ take_over(display_info& info)
 	mode.space = B_RGB32;
 	mode.virtual_width = mode.timing.h_display;
 	mode.virtual_height = mode.timing.v_display;
-	mode.flags = B_8_BIT_DAC | B_PARALLEL_ACCESS;
+	mode.flags = B_8_BIT_DAC | B_PARALLEL_ACCESS | B_DPMS;
 
 	info.buffer.physical = boot->physical_frame_buffer;
 	info.buffer.size = (size_t)boot->bytes_per_row * boot->height;
@@ -795,7 +911,10 @@ take_over(display_info& info)
 		return status;
 
 	info.sharedInfo->firmware_mode = mode;
-	info.sharedInfo->edid_length = read_edid(info.sharedInfo->edid);
+	uint8 edid[2 * EDID_BLOCK_SIZE];
+	set_edid(info, edid, read_edid(edid));
+	info.connected = info.hotplugLevel = read_hotplug_level();
+	set_output_on(info, true);
 	info.buffer.area = bufferArea.Detach();
 	info.sharedArea = sharedArea.Detach();
 	update_mode(info, mode, boot->bytes_per_row);
@@ -804,7 +923,7 @@ take_over(display_info& info)
 	dmcArea.Detach();
 	INFO("firmware mode %ux%u, %" B_PRIu32 " kHz, EDID %" B_PRIu32
 		" bytes\n", mode.timing.h_display, mode.timing.v_display,
-		mode.timing.pixel_clock, info.sharedInfo->edid_length);
+		mode.timing.pixel_clock, info.edidLength);
 	return B_OK;
 }
 
@@ -931,6 +1050,22 @@ display_control(void* cookie, uint32 op, void* buffer, size_t length)
 				return B_BAD_ADDRESS;
 			MutexLocker locker(sLock);
 			return change_mode(*info, mode);
+		}
+
+		case MESON_DISPLAY_SET_DPMS_MODE:
+		{
+			uint32 mode;
+			if (user_memcpy(&mode, buffer, sizeof(mode)) != B_OK)
+				return B_BAD_ADDRESS;
+			MutexLocker locker(sLock);
+			return change_dpms_mode(*info, mode);
+		}
+
+		case MESON_DISPLAY_UPDATE_DISPLAYS:
+		{
+			MutexLocker locker(sLock);
+			update_displays(*info);
+			return B_OK;
 		}
 	}
 
