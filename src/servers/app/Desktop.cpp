@@ -439,6 +439,8 @@ Desktop::Desktop(uid_t userID, const char* targetScreen)
 	fScreenLock("screen lock"),
 	fDirectScreenLock("direct screen lock"),
 	fDirectScreenTeam(-1),
+	fFrontBufferWriters(0),
+	fDamageReportingLock("damage reporting"),
 	fCurrentWorkspace(0),
 	fPreviousWorkspace(0),
 	fAllWindows(kAllWindowList),
@@ -581,6 +583,8 @@ Desktop::Init()
 	debug_printf("app_server: desktop is %scomposited\n",
 		fCompositor.IsSet() ? "" : "not ");
 
+	_UpdateDamageReporting();
+
 	// Restore brightness
 	{
 		Screen* screen = fVirtualScreen.ScreenAt(0);
@@ -594,10 +598,10 @@ Desktop::Init()
 			HWInterface()->SetBrightness(stored->brightness);
 	}
 
-	// now that the mode is set, see if we should increase the default font size
+	// now that the mode is set, pick a scale for high resolution screens
 	if (fSettings->DefaultPlainFont() == *gFontManager->DefaultPlainFont()
 			&& !fSettings->DidLoadFontSettings()) {
-		float fontSize = fSettings->DefaultPlainFont().Size();
+		float scale = 1.0f;
 		gScreenManager->Lock();
 		Screen* screen = gScreenManager->ScreenAt(0);
 		if (screen != NULL) {
@@ -605,17 +609,13 @@ Desktop::Init()
 			screen->GetMode(mode);
 
 			if (mode.virtual_width > 3840 && mode.virtual_height > 2160)
-				fontSize *= 2.0f;
+				scale = 2.0f;
 			else if (mode.virtual_width > 1920 && mode.virtual_height > 1080)
-				fontSize *= 1.5f;
+				scale = 1.5f;
 		}
 		gScreenManager->Unlock();
 
-		// modify settings without saving them
-		const_cast<ServerFont&>(fSettings->DefaultPlainFont()).SetSize(fontSize);
-		const_cast<ServerFont&>(fSettings->DefaultBoldFont()).SetSize(fontSize);
-		const_cast<ServerFont&>(fSettings->DefaultFixedFont()).SetSize(fontSize);
-		const_cast<menu_info&>(fSettings->MenuInfo()).font_size = fontSize;
+		fSettings->SetAutoUIScale(scale);
 	}
 
 #if 1
@@ -629,7 +629,7 @@ Desktop::Init()
 	}
 #endif
 
-	fCursorManager.InitializeCursors(fSettings->DefaultBoldFont().Size() / 12.0f);
+	fCursorManager.InitializeCursors(gUIScale);
 
 	fVirtualScreen.HWInterface()->MoveCursorTo(
 		fVirtualScreen.Frame().Width() / 2,
@@ -784,6 +784,8 @@ Desktop::SetCursor(ServerCursor* newCursor)
 
 	if (newCursor == NULL)
 		newCursor = fCursorManager.GetCursor(B_CURSOR_ID_SYSTEM_DEFAULT);
+	else
+		newCursor = fCursorManager.CurrentCursorFor(newCursor);
 
 	if (newCursor == fCursor)
 		return;
@@ -807,6 +809,7 @@ Desktop::SetManagementCursor(ServerCursor* newCursor)
 {
 	AutoWriteLocker _(fWindowLock);
 
+	newCursor = fCursorManager.CurrentCursorFor(newCursor);
 	if (newCursor == fManagementCursor)
 		return;
 
@@ -1162,6 +1165,7 @@ Desktop::LockDirectScreen(team_id team)
 	status_t status = fDirectScreenLock.LockWithTimeout(1000000L);
 	if (status == B_OK) {
 		fDirectScreenTeam = team;
+		_UpdateDamageReporting();
 		if (fCompositor.IsSet())
 			fCompositor->ScreenTaken();
 	}
@@ -1176,6 +1180,7 @@ Desktop::UnlockDirectScreen(team_id team)
 	if (fDirectScreenTeam == team) {
 		fDirectScreenLock.Unlock();
 		fDirectScreenTeam = -1;
+		_UpdateDamageReporting();
 		if (fCompositor.IsSet())
 			fCompositor->ScreenReleased();
 		return B_OK;
@@ -1209,6 +1214,28 @@ Desktop::HasDirectFrontBufferAccess()
 
 	UnlockSingleWindow();
 	return direct;
+}
+
+
+void
+Desktop::FrontBufferWritersChanged(int32 delta)
+{
+	atomic_add(&fFrontBufferWriters, delta);
+	_UpdateDamageReporting();
+}
+
+
+/*!	Tells the driver whether app_server reports every change to the front
+	buffer: it does unless an application draws to it itself. Serialized, so
+	that the last state set is the current one.
+*/
+void
+Desktop::_UpdateDamageReporting()
+{
+	BAutolock _(fDamageReportingLock);
+	bool complete = atomic_get(&fFrontBufferWriters) == 0
+		&& !IsDirectScreenLocked();
+	HWInterface()->SetDamageReporting(complete);
 }
 
 
@@ -2096,7 +2123,12 @@ Desktop::FontsChanged(Window* window)
 
 	RebuildAndRedrawAfterWindowChange(window, dirty);
 
-	fCursorManager.InitializeCursors(fSettings->DefaultBoldFont().Size() / 12.0f);
+	if (fCursorManager.InitializeCursors(gUIScale)) {
+		// The cursors shown still have the old scale; replace them
+		SetCursor(fCursor.Get());
+		if (fManagementCursor.IsSet())
+			SetManagementCursor(fManagementCursor.Get());
+	}
 }
 
 
@@ -4335,6 +4367,46 @@ Desktop::ScreenChanged(Screen* screen)
 }
 
 
+/*!	A display was connected or disconnected. The screen gets what is stored
+	for the monitor connected now, as at boot: its mode and rotation, or the
+	preferred mode without rotation for a monitor that has nothing stored.
+*/
+void
+Desktop::DisplaysChanged(Screen* screen)
+{
+	AutoWriteLocker windowLocker(fWindowLock);
+
+	_SuspendDirectFrameBufferAccess();
+
+	// The rotation belongs to the screen, not to a workspace: it is stored in
+	// the first workspace only (see SetScreenRotation()).
+	monitor_info info;
+	bool hasInfo = screen->GetMonitorInfo(info) == B_OK;
+	screen_configuration* stored = fWorkspaces[0].StoredScreenConfiguration()
+		.BestFit(screen->ID(), hasInfo ? &info : NULL);
+	int32 rotation = stored != NULL ? stored->rotation : 0;
+
+	if (screen->Rotation() != rotation) {
+		AutoWriteLocker screenLocker(fScreenLock);
+		screen->SetRotation(rotation);
+	}
+
+	// A new mode already went through _ScreenChanged(); otherwise the
+	// rotation or the panel state may still have changed, which the input
+	// server also needs to know (it ignores a dark panel's touch screen).
+	uint32 changedScreens = _SetCurrentWorkspaceConfiguration();
+	int32 index = 0;
+	while (index < fVirtualScreen.CountScreens()
+		&& fVirtualScreen.ScreenAt(index) != screen) {
+		index++;
+	}
+	if ((changedScreens & (1 << index)) == 0)
+		_ScreenChanged(screen);
+
+	_ResumeDirectFrameBufferAccess();
+}
+
+
 void
 Desktop::_ScreenChanged(Screen* screen)
 {
@@ -4346,7 +4418,8 @@ Desktop::_ScreenChanged(Screen* screen)
 
 	// update our cached screen region
 	fScreenRegion.Set(screen->Frame());
-	gInputManager->UpdateScreenBounds(screen->Frame(), screen->Rotation());
+	gInputManager->UpdateScreenBounds(screen->Frame(), screen->Rotation(),
+		screen->HWInterface()->InternalPanelOn());
 
 	BRegion background;
 	_RebuildClippingForAllWindows(background);
@@ -4414,7 +4487,10 @@ Desktop::_ActivateApp(team_id team)
 }
 
 
-void
+/*!	Returns a mask of the screens whose mode changed, by their index in the
+	virtual screen.
+*/
+uint32
 Desktop::_SetCurrentWorkspaceConfiguration()
 {
 	ASSERT_MULTI_WRITE_LOCKED(fWindowLock);
@@ -4439,10 +4515,12 @@ Desktop::_SetCurrentWorkspaceConfiguration()
 		fWorkspaces[fCurrentWorkspace].CurrentScreenConfiguration(),
 		&changedScreens);
 
-	for (int32 i = 0; changedScreens != 0; i++, changedScreens /= 2) {
-		if ((changedScreens & (1 << i)) != 0)
+	uint32 changed = changedScreens;
+	for (int32 i = 0; changed != 0; i++, changed /= 2) {
+		if ((changed & (1 << i)) != 0)
 			_ScreenChanged(fVirtualScreen.ScreenAt(i));
 	}
+	return changedScreens;
 }
 
 
