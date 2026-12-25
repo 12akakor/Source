@@ -260,8 +260,8 @@ LibRaw_haiku_datastream::make_jas_stream()
 LibRAW::LibRAW(BPositionIO& stream)
 	:
 	fProgressMonitor(NULL),
-	fRaw(new LibRaw()),
-	fDatastream(new LibRaw_haiku_datastream(&stream))
+	fDatastream(new LibRaw_haiku_datastream(&stream)),
+	fRaw(new LibRaw())
 {
 	CALLED();
 }
@@ -269,8 +269,6 @@ LibRAW::LibRAW(BPositionIO& stream)
 
 LibRAW::~LibRAW()
 {
-	delete fRaw;
-	delete fDatastream;
 }
 
 
@@ -284,7 +282,7 @@ LibRAW::Identify()
 	fDatastream->fStream->Seek(0, SEEK_SET);
 
 	status_t status = B_NO_TRANSLATOR;
-	int ret = fRaw->open_datastream(fDatastream);
+	int ret = fRaw->open_datastream(fDatastream.Get());
 	if (ret != LIBRAW_SUCCESS) {
 		TRACE("LibRAW::Identify() open_datastream returned %s\n",
 			libraw_strerror(ret));
@@ -404,7 +402,9 @@ LibRAW::ImageAt(uint32 index, image_data_info& info) const
 		int bitsPerSample;
 		fRaw->get_mem_image_format(&width, &height, &colors, &bitsPerSample);
 	} else {
-		// this one knows about the half size before the image is decoded
+		// This one knows about the half size before the image is decoded. It
+		// changes the state of LibRaw: call it only once, and don't decode
+		// after it.
 		fRaw->adjust_sizes_info_only();
 		width = S.iwidth;
 		height = S.iheight;

@@ -129,10 +129,10 @@ try {
 	if (outType != B_TRANSLATOR_BITMAP)
 		return B_NO_TRANSLATOR;
 
-#ifdef USES_LIBRAW
-	LibRAW raw(*stream);
-#else
 	BBufferIO io(stream, 128 * 1024, false);
+#ifdef USES_LIBRAW
+	LibRAW raw(io);
+#else
 	DCRaw raw(io);
 #endif
 	status_t status;
@@ -208,10 +208,10 @@ try {
 	if (outType != B_TRANSLATOR_BITMAP || baseType != 0)
 		return B_NO_TRANSLATOR;
 
-#ifdef USES_LIBRAW
-	LibRAW raw(*stream);
-#else
 	BBufferIO io(stream, 1024 * 1024, false);
+#ifdef USES_LIBRAW
+	LibRAW raw(io);
+#else
 	DCRaw raw(io);
 #endif
 
@@ -311,7 +311,7 @@ try {
 			header.null = 0;
 			memcpy(exifBuffer, &header, sizeof(header));
 
-			if (stream->ReadAt(exifOffset, exifBuffer + 16, exifLength)
+			if (io.ReadAt(exifOffset, exifBuffer + 16, exifLength)
 					== (ssize_t)exifLength)
 				settings->AddData("exif", B_RAW_TYPE, exifBuffer, exifLength + 16);
 
