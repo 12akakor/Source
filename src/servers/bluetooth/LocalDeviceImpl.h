@@ -90,6 +90,12 @@ static const uint32 kMsgInitTimeout = 'btIT';
 
 typedef BObjectList<ServerRemoteDevice> RemoteDevicesList;
 
+// a step of the LE set-up to send, and one that was not answered in time:
+// "hci_id", "step", "attempt" (int32)
+static const uint32 kMsgSetUpLowEnergy = 'stLE';
+static const uint32 kMsgSetUpLowEnergyTimeout = 'stLT';
+
+
 class LocalDeviceImpl : public LocalDeviceHandler {
 
 private:
@@ -122,6 +128,21 @@ public:
 	bool		IsDiscoverable() const { return fDiscoverable; }
 	void		RequestRemoteName(ServerRemoteDevice* rd);
 	void		AllowRoleSwitch();
+
+	// steps of the set-up of Bluetooth Low Energy: each one is sent when
+	// the controller has answered the one before
+	enum {
+		kSetUpLEFeatures = 0,
+		kSetUpLEEventMask,
+		kSetUpLEHostSupport,
+		kSetUpLEEvents,
+		kSetUpLEBufferSize,
+		kSetUpLowEnergySteps
+	};
+	void		SetUpLowEnergy(int32 step, int32 attempt);
+	void		LowEnergyStepTimedOut(int32 step, int32 attempt);
+	status_t	IssueRawCommand(const void* command, size_t size);
+		// for the LE manager
 	void SetConnEncryption(uint16 handle, bool encryption_enabled);
 	void Authenticate(uint16 handle, bool answerKeyRequest = false);
 
@@ -162,6 +183,13 @@ private:
 
 	void _AttachStores(const bdaddr_t& address);
 	void _RememberDevice(ServerRemoteDevice* rd);
+
+	int32				fLESetUpStep;
+		// the step of the LE set-up waiting for its answer, or -1
+
+	uint16				_LowEnergyStepOpcode(int32 step) const;
+	void				_LowEnergyStepAnswered(uint16 opcode,
+							const uint8* parameters, size_t length);
 
 	void _LinkUp(ServerRemoteDevice* rd, uint16 handle);
 	void _LinkDown(ServerRemoteDevice* rd);
