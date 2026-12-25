@@ -122,6 +122,7 @@ AddFilesToPackage add-ons kernel generic :
 	dpc
 	dw_axi_dma@riscv64
 	jh7110_clock_reset@riscv64
+	meson_hdmitx@arm64
 	mpu401
 	scsi_periph
 	smbios@x86,x86_64
@@ -178,6 +179,7 @@ AddNewDriversToPackage gpio :
 	;
 AddNewDriversToPackage graphics :
 	hyperv_video@x86,x86_64,arm64
+	meson_display@arm64
 	virtio_gpu
 	;
 AddNewDriversToPackage power
@@ -454,6 +456,7 @@ AddBootModuleSymlinksToPackage
 # add-ons
 AddFilesToPackage add-ons accelerants :
 	framebuffer.accelerant
+	meson_display.accelerant@arm64
 	tegra_dc.accelerant@arm
 	vesa.accelerant@arm64
 		# hyperv_video uses it; x86 gets it from SYSTEM_ADD_ONS_ACCELERANTS

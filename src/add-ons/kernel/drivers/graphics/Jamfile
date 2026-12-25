@@ -9,6 +9,9 @@ SubInclude HAIKU_TOP src add-ons kernel drivers graphics hyperv ;
 SubInclude HAIKU_TOP src add-ons kernel drivers graphics intel_810 ;
 SubInclude HAIKU_TOP src add-ons kernel drivers graphics intel_extreme ;
 SubInclude HAIKU_TOP src add-ons kernel drivers graphics matrox ;
+if $(TARGET_ARCH) = arm64 {
+	SubInclude HAIKU_TOP src add-ons kernel drivers graphics meson_display ;
+}
 SubInclude HAIKU_TOP src add-ons kernel drivers graphics neomagic ;
 SubInclude HAIKU_TOP src add-ons kernel drivers graphics nvidia ;
 SubInclude HAIKU_TOP src add-ons kernel drivers graphics radeon ;
