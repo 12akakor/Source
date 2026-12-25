@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+
+SubDir HAIKU_TOP src add-ons kernel drivers graphics meson_display ;
+
+SubDirC++Flags -fno-rtti ;
+
+UsePrivateHeaders drivers [ FDirName graphics meson_display ]
+	[ FDirName graphics common ] ;
+UsePrivateKernelHeaders ;
+
+KernelAddon meson_display :
+	meson_display.cpp
+;

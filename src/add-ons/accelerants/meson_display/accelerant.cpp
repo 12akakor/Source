@@ -1,0 +1,326 @@
+/*
+ * Copyright 2026, air/OS. All rights reserved.
+ * Copyright 2026, RenkuOS contributors.
+ * Distributed under the terms of the MIT License.
+ * SPDX-License-Identifier: MIT
+ */
+
+
+/*!	Accelerant for the HDMI output of the Amlogic S905X (meson_display),
+	after the bcm2711_display accelerant. The kernel driver owns the display
+	and the frame buffer. No acceleration.
+*/
+
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <Accelerant.h>
+#include <OS.h>
+
+#include <create_display_modes.h>
+#include <edid.h>
+#include <meson_display_info.h>
+
+
+struct accelerant_info {
+	int							device;
+	bool						is_clone;
+	area_id						shared_info_area;
+	meson_display_shared_info*	shared_info;
+	area_id						mode_list_area;
+	display_mode*				mode_list;
+	uint32						mode_count;
+	area_id						frame_buffer_area;
+	void*						frame_buffer;
+	uint32						frame_buffer_generation;
+};
+
+static accelerant_info* gInfo;
+
+
+static bool
+is_mode_supported(display_mode* mode)
+{
+	return meson_display_valid_timing(mode->timing);
+}
+
+
+static status_t
+create_mode_list()
+{
+	const meson_display_shared_info& sharedInfo = *gInfo->shared_info;
+	edid1_info edid;
+	bool hasEDID = sharedInfo.edid_length >= sizeof(edid1_raw);
+	if (hasEDID) {
+		edid_decode_blocks(&edid, (const edid1_raw*)sharedInfo.edid,
+			sharedInfo.edid_length / sizeof(edid1_raw));
+	}
+
+	const color_space space = B_RGB32;
+	gInfo->mode_list_area = create_display_modes("meson display modes",
+		hasEDID ? &edid : NULL, &sharedInfo.firmware_mode, 1, &space, 1,
+		is_mode_supported, &gInfo->mode_list, &gInfo->mode_count);
+	return gInfo->mode_list_area < 0 ? gInfo->mode_list_area : B_OK;
+}
+
+
+static status_t
+map_frame_buffer()
+{
+	uint32 generation = gInfo->shared_info->frame_buffer_generation;
+	area_info info;
+	if (ioctl(gInfo->device, MESON_DISPLAY_CLONE_FRAME_BUFFER, &info,
+			sizeof(info)) != 0) {
+		return errno;
+	}
+	delete_area(gInfo->frame_buffer_area);
+	gInfo->frame_buffer_area = info.area;
+	gInfo->frame_buffer = info.address;
+	gInfo->frame_buffer_generation = generation;
+	return B_OK;
+}
+
+
+static void
+uninit_common()
+{
+	delete_area(gInfo->frame_buffer_area);
+	delete_area(gInfo->mode_list_area);
+	delete_area(gInfo->shared_info_area);
+	free(gInfo);
+	gInfo = NULL;
+}
+
+
+/*!	Common part of the primary accelerant and of its clones. */
+static status_t
+init_common(int device, bool isClone)
+{
+	gInfo = (accelerant_info*)calloc(1, sizeof(accelerant_info));
+	if (gInfo == NULL)
+		return B_NO_MEMORY;
+	gInfo->device = device;
+	gInfo->is_clone = isClone;
+	gInfo->shared_info_area = -1;
+	gInfo->mode_list_area = -1;
+	gInfo->frame_buffer_area = -1;
+
+	area_id sharedArea;
+	status_t status = B_OK;
+	if (ioctl(device, MESON_DISPLAY_GET_PRIVATE_DATA, &sharedArea,
+			sizeof(sharedArea)) != 0) {
+		status = errno;
+	}
+	if (status == B_OK) {
+		gInfo->shared_info_area = clone_area("meson display shared info",
+			(void**)&gInfo->shared_info, B_ANY_ADDRESS, B_READ_AREA,
+			sharedArea);
+		if (gInfo->shared_info_area < 0)
+			status = gInfo->shared_info_area;
+	}
+	if (status == B_OK)
+		status = create_mode_list();
+	if (status == B_OK)
+		status = map_frame_buffer();
+	if (status != B_OK)
+		uninit_common();
+	return status;
+}
+
+
+//	#pragma mark - general
+
+
+static status_t
+meson_init_accelerant(int device)
+{
+	return init_common(device, false);
+}
+
+
+static void
+meson_uninit_accelerant()
+{
+	// only a clone opened the device itself
+	if (gInfo->is_clone)
+		close(gInfo->device);
+	uninit_common();
+}
+
+
+static ssize_t
+meson_accelerant_clone_info_size()
+{
+	return B_PATH_NAME_LENGTH;
+}
+
+
+static void
+meson_get_accelerant_clone_info(void* info)
+{
+	strlcpy((char*)info, "/dev/" MESON_DISPLAY_DEVICE_NAME,
+		B_PATH_NAME_LENGTH);
+}
+
+
+static status_t
+meson_clone_accelerant(void* info)
+{
+	int device = open((const char*)info, B_READ_WRITE);
+	if (device < 0)
+		return errno;
+	status_t status = init_common(device, true);
+	if (status != B_OK)
+		close(device);
+	return status;
+}
+
+
+static status_t
+meson_get_accelerant_device_info(accelerant_device_info* info)
+{
+	info->version = B_ACCELERANT_VERSION;
+	strlcpy(info->name, "Amlogic S905X HDMI", sizeof(info->name));
+	strlcpy(info->chipset, "Amlogic GXL", sizeof(info->chipset));
+	strlcpy(info->serial_no, "None", sizeof(info->serial_no));
+	info->memory = gInfo->shared_info->frame_buffer_size;
+	info->dac_speed = 0;
+	return B_OK;
+}
+
+
+//	#pragma mark - modes
+
+
+static uint32
+meson_accelerant_mode_count()
+{
+	return gInfo->mode_count;
+}
+
+
+static status_t
+meson_get_mode_list(display_mode* modes)
+{
+	memcpy(modes, gInfo->mode_list, gInfo->mode_count * sizeof(display_mode));
+	return B_OK;
+}
+
+
+static status_t
+meson_set_display_mode(display_mode* mode)
+{
+	if (ioctl(gInfo->device, MESON_DISPLAY_SET_DISPLAY_MODE, mode,
+			sizeof(display_mode)) != 0) {
+		return errno;
+	}
+	return B_OK;
+}
+
+
+static status_t
+meson_get_display_mode(display_mode* mode)
+{
+	*mode = gInfo->shared_info->current_mode;
+	return B_OK;
+}
+
+
+/*!	The boot firmware chose its mode by the EDID, and the user has seen a
+	picture with it.
+*/
+static status_t
+meson_get_preferred_display_mode(display_mode* mode)
+{
+	*mode = gInfo->shared_info->firmware_mode;
+	return B_OK;
+}
+
+
+static status_t
+meson_get_edid_info(void* info, size_t size, uint32* _version)
+{
+	const meson_display_shared_info& sharedInfo = *gInfo->shared_info;
+	if (sharedInfo.edid_length < sizeof(edid1_raw))
+		return B_ERROR;
+	if (size < sizeof(edid1_info))
+		return B_BUFFER_OVERFLOW;
+
+	edid_decode_blocks((edid1_info*)info, (const edid1_raw*)sharedInfo.edid,
+		sharedInfo.edid_length / sizeof(edid1_raw));
+	*_version = EDID_VERSION_1;
+	return B_OK;
+}
+
+
+static status_t
+meson_get_frame_buffer_config(frame_buffer_config* config)
+{
+	// a mode change may have given the driver a new buffer
+	if (gInfo->frame_buffer_generation
+			!= gInfo->shared_info->frame_buffer_generation) {
+		status_t status = map_frame_buffer();
+		if (status != B_OK)
+			return status;
+	}
+	config->frame_buffer = gInfo->frame_buffer;
+	config->frame_buffer_dma = NULL;
+	config->bytes_per_row = gInfo->shared_info->bytes_per_row;
+	return B_OK;
+}
+
+
+/*!	Each mode has the one pixel clock of its timing. */
+static status_t
+meson_get_pixel_clock_limits(display_mode* mode, uint32* _low, uint32* _high)
+{
+	*_low = *_high = mode->timing.pixel_clock;
+	return B_OK;
+}
+
+
+//	#pragma mark -
+
+
+extern "C" void*
+get_accelerant_hook(uint32 feature, void* data)
+{
+	switch (feature) {
+		// general
+		case B_INIT_ACCELERANT:
+			return (void*)meson_init_accelerant;
+		case B_UNINIT_ACCELERANT:
+			return (void*)meson_uninit_accelerant;
+		case B_CLONE_ACCELERANT:
+			return (void*)meson_clone_accelerant;
+		case B_ACCELERANT_CLONE_INFO_SIZE:
+			return (void*)meson_accelerant_clone_info_size;
+		case B_GET_ACCELERANT_CLONE_INFO:
+			return (void*)meson_get_accelerant_clone_info;
+		case B_GET_ACCELERANT_DEVICE_INFO:
+			return (void*)meson_get_accelerant_device_info;
+
+		// modes
+		case B_ACCELERANT_MODE_COUNT:
+			return (void*)meson_accelerant_mode_count;
+		case B_GET_MODE_LIST:
+			return (void*)meson_get_mode_list;
+		case B_SET_DISPLAY_MODE:
+			return (void*)meson_set_display_mode;
+		case B_GET_DISPLAY_MODE:
+			return (void*)meson_get_display_mode;
+		case B_GET_PREFERRED_DISPLAY_MODE:
+			return (void*)meson_get_preferred_display_mode;
+		case B_GET_EDID_INFO:
+			return (void*)meson_get_edid_info;
+		case B_GET_FRAME_BUFFER_CONFIG:
+			return (void*)meson_get_frame_buffer_config;
+		case B_GET_PIXEL_CLOCK_LIMITS:
+			return (void*)meson_get_pixel_clock_limits;
+	}
+
+	return NULL;
+}

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+
+SubDir HAIKU_TOP src add-ons accelerants meson_display ;
+
+UsePrivateHeaders graphics ;
+UsePrivateHeaders [ FDirName graphics meson_display ] ;
+UsePrivateHeaders [ FDirName graphics common ] ;
+
+Addon meson_display.accelerant :
+	accelerant.cpp
+	: libaccelerantscommon.a
+;
