@@ -309,6 +309,12 @@ LocalDeviceImpl::_RememberDevice(ServerRemoteDevice* rd)
 	}
 	fDevices->Update(record);
 	fDevices->Flush();
+
+	// a paired device got its name, or told what it offers
+	if (fBonds != NULL && fBonds->IsBonded(rd->bdaddr)) {
+		((BluetoothServer*)be_app)->BondChanged(fBonds->Adapter(), rd->bdaddr,
+			BondStore::kBondChanged);
+	}
 }
 
 
