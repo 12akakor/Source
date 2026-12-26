@@ -30,24 +30,6 @@
 #define B_TRANSLATION_CONTEXT "AVIFTranslator"
 
 
-class FreeAllocation {
-	public:
-		FreeAllocation(void* buffer)
-			:
-			fBuffer(buffer)
-		{
-		}
-
-		~FreeAllocation()
-		{
-			free(fBuffer);
-		}
-
-	private:
-		void*	fBuffer;
-};
-
-
 // The input formats that this translator knows how to read
 static const translation_format sInputFormats[] = {
 	{
