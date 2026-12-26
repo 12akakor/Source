@@ -2253,12 +2253,7 @@ static SvgNode* _getDefsNode(SvgNode* node)
 
 static SvgNode* _findNodeById(SvgNode *node, const char* id)
 {
-    if (!node) return nullptr;
-
-    //Local change: many references in a large document would take minutes
-    static uint32_t visited = 0;
-    if (++visited % 1024 == 0) svgSpend(nullptr);
-    if (svgNodeBudget == 0) return nullptr;
+    if (!node || !svgVisit()) return nullptr;
 
     if (node->id && STR_AS(node->id, id)) return node;
 
@@ -2286,6 +2281,7 @@ static SvgNode* _findParentById(SvgNode* node, char* id, SvgNode* doc)
 
 static bool _checkPostponed(SvgNode* node, SvgNode* cloneNode, int depth)
 {
+    if (!svgVisit()) return false;
     if (node == cloneNode) return true;
 
     if (depth == 512) {
@@ -3401,6 +3397,20 @@ bool svgSpend(const SvgNode* node)
 }
 
 
+bool svgVisit(size_t steps)
+{
+    static size_t visited = 0;
+    visited += steps;
+    for (; visited >= 256; visited -= 256) {
+        if (!svgSpend(nullptr)) {
+            visited = 0;
+            break;
+        }
+    }
+    return svgNodeBudget > 0;
+}
+
+
 static void _cloneNode(SvgNode* from, SvgNode* parent, int depth)
 {
     /* Exception handling: Prevent invalid SVG data input.
@@ -3493,9 +3503,18 @@ static int _svgLoaderParserXmlTagName(const char* content, char* tagName, unsign
     return sz;
 }
 
+//Local change: append() reads the text it adds to, which is slow for many small pieces
+static char* _appendText(char* text, const char* more, size_t length)
+{
+    if (text && !svgVisit(strlen(text) / 4)) return text;
+    return append(text, more, length);
+}
+
+
 static bool _hasTspanChild(const SvgNode* node, const SvgNode* exclude = nullptr)
 {
     for (auto& p : node->child) {
+        if (!svgVisit()) return false;
         if (p == exclude) continue;
         if (p->type == SvgNodeType::Tspan && (p->node.text.text || !p->child.empty())) return true;
     }
@@ -3517,7 +3536,7 @@ static void _spliceTspanClose(SvgParserContext* ctx)
 
     if (splice) {
         auto& parentText = cur->parent->node.text;
-        parentText.text = append(parentText.text, t.text, strlen(t.text));
+        parentText.text = _appendText(parentText.text, t.text, strlen(t.text));
         tvg::free(t.text);
         t.text = nullptr;
     }
@@ -3685,12 +3704,12 @@ static void _svgLoaderParserText(SvgParserContext* ctx, const char* content, uns
         auto run = _createNode(node, SvgNodeType::Tspan);
         run->node.text.x = FLT_MAX;
         run->node.text.y = FLT_MAX;
-        run->node.text.text = append(run->node.text.text, content, length);
+        run->node.text.text = _appendText(run->node.text.text, content, length);
         return;
     }
 
     auto& text = node->node.text;
-    text.text = append(text.text, content, length);
+    text.text = _appendText(text.text, content, length);
 }
 
 
@@ -4009,6 +4028,7 @@ static void _updateGradient(SvgParserContext* ctx, SvgNode* node, Array<SvgStyle
         SvgStyleGradient* result = nullptr;
 
         for (auto& p : *gradients) {
+            if (!svgVisit()) return nullptr;
             if (p->id && STR_AS(p->id, id)) {
                 result = _cloneGradient(p);
                 break;
@@ -4016,6 +4036,7 @@ static void _updateGradient(SvgParserContext* ctx, SvgNode* node, Array<SvgStyle
         }
         if (result && result->ref) {
             for (auto& p : *gradients) {
+                if (!svgVisit()) break;
                 if (p->id && STR_AS(p->id, result->ref)) {
                     _inheritGradient(ctx, result, p);
                     break;

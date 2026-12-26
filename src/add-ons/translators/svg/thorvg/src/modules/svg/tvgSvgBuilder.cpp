@@ -808,7 +808,8 @@ static Paint* _imageBuildHelper(SvgParserContext& ctx, SvgNode* node, const Box&
         }
         char *decoded = nullptr;
         auto size = (encoding == imageMimeTypeEncoding::base64) ? b64Decode(href, strlen(href), &decoded) : svgUtilURLDecode(href, &decoded);
-        if (picture->load(decoded, size, mimetype) != Result::Success) {
+        //Local change: a copy, as the others are looked up in a list of all images
+        if (picture->load(decoded, size, mimetype, nullptr, true) != Result::Success) {
             Paint::rel(picture);
             tvg::free(decoded);
             return nullptr;

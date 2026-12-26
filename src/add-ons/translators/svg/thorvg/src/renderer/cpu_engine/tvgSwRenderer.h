@@ -24,6 +24,7 @@
 #ifndef _TVG_SW_RENDERER_H_
 #define _TVG_SW_RENDERER_H_
 
+#include <chrono>
 #include "tvgRender.h"
 
 struct SwSurface;
@@ -92,6 +93,7 @@ private:
     RenderDirtyRegion    dirtyRegion;                 //partial rendering support
     uint64_t             layerSize = 0;               //Local change: bytes of all compositors
     uint64_t             drawSize = 0;                //Local change: pixels of all tasks and layers
+    std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();  //Local change
 
     void spend(uint64_t pixels);
 

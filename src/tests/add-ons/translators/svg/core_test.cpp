@@ -310,6 +310,46 @@ TestBrokenDocuments()
 		"</text></svg>", image) == SVGCore::kOk, "a tspan inside a path");
 	Render("<svg xmlns=\"http://www.w3.org/2000/svg\" "
 		"clip-path=\"url(#a)\"><clipPath id=\"a\"/></svg>", image);
+	Check(Render("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" "
+		"height=\"9\"><path d=\"M1 1A5 14771012290 -4 0 1 0 0\" "
+		"stroke=\"red\"/></svg>", image) == SVGCore::kOk,
+		"a stroked curve far from the origin");
+	Check(Render("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" "
+		"height=\"9\"><circle cx=\"109944892400\" cy=\"642893657\" r=\"70\" "
+		"stroke=\"red\" stroke-dasharray=\"10 20\"/></svg>", image)
+		== SVGCore::kOk, "a dashed circle far from the origin");
+	Check(Render("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" "
+		"height=\"200\"><filter id=\"f\"><feGaussianBlur "
+		"stdDeviation=\"1e8\"/></filter><rect width=\"99\" height=\"99\" "
+		"filter=\"url(#f)\"/></svg>", image) == SVGCore::kOk,
+		"a blur with a huge radius");
+}
+
+
+// Looking up each of these goes through a list of the others.
+static void
+TestReferences()
+{
+	const char* const kElements[] = {
+		"<use href=\"#a%d\"/>",
+		"<linearGradient id=\"a%d\"><stop offset=\"1\"/></linearGradient>"
+			"<rect width=\"1\" height=\"1\" fill=\"url(#a%d)\"/>",
+		"<style>.a%d{fill:red}</style><rect class=\"a%d\"/>",
+		"<text><tspan>a</tspan><tspan>b</tspan></text>"
+	};
+	for (size_t i = 0; i < sizeof(kElements) / sizeof(kElements[0]); i++) {
+		std::string svg("<svg xmlns=\"http://www.w3.org/2000/svg\" "
+			"width=\"9\" height=\"9\">");
+		char buffer[256];
+		for (int j = 0; j < 40000; j++) {
+			snprintf(buffer, sizeof(buffer), kElements[i], j, j);
+			svg += buffer;
+		}
+		svg += "</svg>";
+		SVGCore::Image image;
+		Check(Render(svg.c_str(), image)
+			== (i == 3 ? SVGCore::kOk : SVGCore::kTooLarge), kElements[i]);
+	}
 }
 
 
@@ -431,6 +471,19 @@ TestText()
 	SquareFont fonts;
 	Check(SVGCore::Render(text.c_str(), text.size(), &image, false, &fonts)
 		== SVGCore::kTooLarge, "a text of two million characters");
+
+	// one font for each text, and more texts than fit in 16 bits
+	for (int i = 0; i < 2; i++) {
+		text = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" "
+			"height=\"9\">";
+		for (int j = 0; j < 70000; j++) {
+			text += "<text font-family='f" + std::to_string(i == 0 ? j : 0)
+				+ "'>a</text>";
+		}
+		text += "</svg>";
+		Check(SVGCore::Render(text.c_str(), text.size(), &image, false, &fonts)
+			== (i == 0 ? SVGCore::kTooLarge : SVGCore::kOk), "many fonts or texts");
+	}
 }
 
 
@@ -530,6 +583,7 @@ main()
 	TestExpansions();
 	TestNestings();
 	TestBrokenDocuments();
+	TestReferences();
 	TestText();
 	TestLayers();
 	TestInvalid();

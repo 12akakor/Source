@@ -154,7 +154,9 @@ public:
 	virtual bool metrics(const tvg::FontMetrics& fm, const char* text,
 		tvg::GlyphMetrics& out, const char** next)
 	{
-		const Glyph* glyph = _Glyph(NextCode(text, text + strlen(text)));
+		// A character has at most four bytes. This is called for each one, so do
+		// not measure the rest of the text.
+		const Glyph* glyph = _Glyph(NextCode(text, text + strnlen(text, 4)));
 		if (next != NULL)
 			*next = text;
 		if (glyph == NULL)
@@ -213,6 +215,12 @@ CreateFontLoader(const char* name)
 	font.weight = strtol(name, &rest, 10);
 	if (strlen(rest) < 3)
 		return NULL;
+	// ThorVG goes through a list of all fonts for each text.
+	if (svgNodeBudget <= 1024) {
+		svgNodeBudget = 0;
+		return NULL;
+	}
+	svgNodeBudget -= 1024;
 	font.italic = rest[1] == 'i';
 	return new SourceFontLoader(font, rest + 3);
 }

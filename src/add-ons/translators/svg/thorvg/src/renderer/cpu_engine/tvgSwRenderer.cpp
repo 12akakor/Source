@@ -393,6 +393,8 @@ void SwRenderer::spend(uint64_t pixels)
 {
     drawSize += pixels;
     if (drawSize > MAX_DRAW_SIZE) throw std::length_error("too much to draw");
+    //pixels say little about dashes and other small shapes
+    if (std::chrono::steady_clock::now() - started > std::chrono::seconds(30)) throw std::length_error("too slow to draw");
 }
 
 
