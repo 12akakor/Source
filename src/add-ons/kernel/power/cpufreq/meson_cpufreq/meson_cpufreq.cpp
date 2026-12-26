@@ -12,15 +12,20 @@
 	operating points for the board, and changes clock and voltage together.
 	This module only chooses a point; no voltage or PLL value comes from here.
 
-	Low latency mode runs at the highest point. Power saving mode follows the
-	load of the busiest CPU: above HIGH_LOAD to the highest point, below
-	LOW_LOAD one point down.
+	The clock follows the load of the busiest CPU: above HIGH_LOAD to the
+	highest point at once, below LOW_LOAD one point down. Power saving mode
+	goes down to the lowest point, low latency mode (the default) no lower
+	than half the highest clock, so that a sudden load does not start too
+	slowly.
+
+	There is no cpuidle module next to this one. An idle CPU waits in WFI,
+	and Amlogic's device tree has no deeper idle states either.
 
 	Both are limited by the temperature, with the limits of Linux
 	(meson-gx.dtsi): from WARM the limit goes one point down every
 	THERMAL_INTERVAL until the temperature falls, from HOT it is the lowest
-	point at once, and below COOL it goes up again. Without a temperature, the CPUs run no faster than
-	the boot loader had them.
+	point at once, and below COOL it goes up again. Without a temperature, the
+	CPUs run no faster than the boot loader had them.
 */
 
 
@@ -53,6 +58,7 @@ static meson_scpi_module_info* sSCPI;
 
 static meson_scpi_point sPoints[MESON_SCPI_MAX_POINTS];
 static int32 sHighest;
+static int32 sLowLatencyFloor;
 static int32 sBootPoint;
 
 static thread_id sThread = -1;
@@ -125,10 +131,11 @@ cpufreq_thread(void*)
 
 	while (!sQuit) {
 		int32 load = busiest_load(lastActive, lastTime);
-		if (!sPowerSaving || load > HIGH_LOAD)
+		if (load > HIGH_LOAD)
 			wanted = sHighest;
 		else if (load < LOW_LOAD)
-			wanted = max_c(wanted - 1, 0);
+			wanted--;
+		wanted = max_c(wanted, sPowerSaving ? 0 : sLowLatencyFloor);
 
 		if (system_time() >= nextThermalCheck) {
 			limit = thermal_limit(limit, lastCelsius);
@@ -198,6 +205,9 @@ init()
 	}
 	sHighest = count - 1;
 	sBootPoint = bootPoint;
+	sLowLatencyFloor = 0;
+	while (sPoints[sLowLatencyFloor].hertz < sPoints[sHighest].hertz / 2)
+		sLowLatencyFloor++;
 
 	// above the threads that make the load: they must not keep it from
 	// slowing the CPUs down
