@@ -1122,7 +1122,9 @@ MMCBus::_WorkerThread(void* cookie)
 		// FIXME this should be asked to each card, when there are multiple
 		// ones. So ACMD41 should be moved inside the probing loop below?
 		if (cardType == CARD_TYPE_SD) {
-			if ((ocr & hcs) != 0)
+			// The card says how it is addressed, also if hcs is 0 because it
+			// was not in the slot yet when CMD8 was sent
+			if ((ocr & (1 << 30)) != 0)
 				cardType = CARD_TYPE_SDHC;
 			if ((ocr & (1 << 29)) != 0)
 				cardType = CARD_TYPE_UHS2;
