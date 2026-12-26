@@ -12,6 +12,10 @@
 #include <Font.h>
 #include <String.h>
 
+#include <map>
+#include <string>
+#include <vector>
+
 
 // The installed fonts. Needs a BApplication, for its link to the app_server.
 class SystemFontSource : public SVGCore::FontSource {
@@ -22,12 +26,17 @@ public:
 									SVGCore::Glyph* glyph);
 
 private:
-			BFont				_Find(const Font& font) const;
-			bool				_FindFallback(const char* text,
-									BFont* font);
+			struct Found {
+				BFont				font;
+				std::vector<BFont>	fallbacks;
+					// those that had a character that the font misses
+			};
 
-			BString				fFallback;
-				// the family that had the last missing character
+			Found&				_Find(const Font& font);
+			bool				_FindFallback(const char* text,
+									Found& found, BFont* font);
+
+			std::map<std::string, Found> fFound;
 };
 
 

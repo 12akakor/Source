@@ -61,7 +61,7 @@ AddFilesToHaikuImage home config settings kernel drivers
 
 # test: SVG and AVIF translators, see .github/x270/translators
 local translatorFiles = test-translators.sh lion.svg icons.svg bomb.svg blur.svg
-	text.svg photo.png ;
+	text.svg photo.png chars.svg manychars.svg ;
 SEARCH on <tr-test>$(translatorFiles)
 	= [ FDirName $(HAIKU_TOP) .github x270 translators ] ;
 AddFilesToHaikuImage home tests translators : <tr-test>$(translatorFiles)

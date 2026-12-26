@@ -366,7 +366,8 @@ public:
 	virtual bool GetGlyph(const Font& font, uint32_t code,
 		SVGCore::Glyph* glyph)
 	{
-		if (code == '?')
+		fCalls++;
+		if (code == '?' || code >= 0x20000)
 			return false;
 		fLast = font.families;
 		fLast += font.italic ? "/italic" : "";
@@ -380,6 +381,7 @@ public:
 	}
 
 	std::string fLast;
+	int fCalls = 0;
 };
 
 
@@ -471,6 +473,19 @@ TestText()
 	SquareFont fonts;
 	Check(SVGCore::Render(text.c_str(), text.size(), &image, false, &fonts)
 		== SVGCore::kTooLarge, "a text of two million characters");
+
+	// many different characters, which the font has or not
+	for (int i = 1; i <= 2; i++) {
+		text = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" "
+			"height=\"9\"><text>";
+		for (int j = 0; j < 50000; j++)
+			text += "&#" + std::to_string(i * 0x10000 + j) + ";";
+		text += "</text></svg>";
+		fonts.fCalls = 0;
+		Check(SVGCore::Render(text.c_str(), text.size(), &image, false, &fonts)
+			== SVGCore::kTooLarge && fonts.fCalls < 10000,
+			"many different characters");
+	}
 
 	// one font for each text, and more texts than fit in 16 bits
 	for (int i = 0; i < 2; i++) {

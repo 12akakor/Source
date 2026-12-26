@@ -91,12 +91,7 @@ public:
 				continue;
 
 			// The nodes of the document are limited, but a text can be long.
-			const uint32_t cost = 1 + glyph->points.size() / 16;
-			if (svgNodeBudget <= cost) {
-				svgNodeBudget = 0;
-				throw std::length_error("too much text");
-			}
-			svgNodeBudget -= cost;
+			_Spend(1 + glyph->points.size() / 16);
 
 			const tvg::Point* point = (const tvg::Point*)glyph->points.data();
 			for (size_t i = 0; i < glyph->commands.size(); i++) {
@@ -172,6 +167,15 @@ public:
 	}
 
 private:
+	static void _Spend(uint32_t cost)
+	{
+		if (svgNodeBudget <= cost) {
+			svgNodeBudget = 0;
+			throw std::length_error("too much text");
+		}
+		svgNodeBudget -= cost;
+	}
+
 	static float _Pixels(const tvg::FontMetrics& fm)
 	{
 		return fm.fontSize * DPI;
@@ -189,6 +193,9 @@ private:
 			return NULL;
 		std::map<uint32_t, Glyph>::iterator found = fGlyphs.find(code);
 		if (found == fGlyphs.end()) {
+			// Each new one takes several requests to the app_server, also when
+			// no font has it.
+			_Spend(128);
 			Glyph glyph;
 			if (!sFontSource->GetGlyph(fFont, code, &glyph))
 				glyph.advance = -1;

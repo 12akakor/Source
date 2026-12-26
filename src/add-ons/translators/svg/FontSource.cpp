@@ -71,8 +71,8 @@ private:
 void
 SystemFontSource::GetHeight(const Font& font, float* ascent, float* descent)
 {
-	font_height height;
-	_Find(font).GetHeight(&height);
+	font_height height = {};
+	_Find(font).font.GetHeight(&height);
 	*ascent = height.ascent / kFontSize;
 	*descent = height.descent / kFontSize;
 }
@@ -86,10 +86,11 @@ SystemFontSource::GetGlyph(const Font& font, uint32_t code,
 	char* end = text;
 	BUnicodeChar::ToUTF8(code, &end);
 
-	BFont systemFont = _Find(font);
+	Found& found = _Find(font);
+	BFont systemFont = found.font;
 	bool hasGlyph = false;
 	systemFont.GetHasGlyphs(text, 1, &hasGlyph, false);
-	if (!hasGlyph && !_FindFallback(text, &systemFont))
+	if (!hasGlyph && !_FindFallback(text, found, &systemFont))
 		return false;
 
 	float escapement = 0;
@@ -104,9 +105,16 @@ SystemFontSource::GetGlyph(const Font& font, uint32_t code,
 }
 
 
-BFont
-SystemFontSource::_Find(const Font& font) const
+SystemFontSource::Found&
+SystemFontSource::_Find(const Font& font)
 {
+	std::string key(font.families);
+	key += font.weight >= 600 ? "/bold" : "/";
+	key += font.italic ? "/italic" : "/";
+	std::map<std::string, Found>::iterator known = fFound.find(key);
+	if (known != fFound.end())
+		return known->second;
+
 	BFont found(be_plain_font);
 	BStringList families;
 	BString(font.families).Split(",", true, families);
@@ -138,13 +146,25 @@ SystemFontSource::_Find(const Font& font) const
 		face |= B_ITALIC_FACE;
 	found.SetFamilyAndFace(family, face != 0 ? face : B_REGULAR_FACE);
 	found.SetSize(kFontSize);
-	return found;
+
+	Found& result = fFound[key];
+	result.font = found;
+	return result;
 }
 
 
 bool
-SystemFontSource::_FindFallback(const char* text, BFont* font)
+SystemFontSource::_FindFallback(const char* text, Found& found, BFont* font)
 {
+	bool hasGlyph = false;
+	for (size_t i = 0; i < found.fallbacks.size(); i++) {
+		found.fallbacks[i].GetHasGlyphs(text, 1, &hasGlyph, false);
+		if (hasGlyph) {
+			*font = found.fallbacks[i];
+			return true;
+		}
+	}
+
 	// The app_server knows whether one of its fallback fonts has the character,
 	// but not which.
 	bool exists = false;
@@ -153,22 +173,16 @@ SystemFontSource::_FindFallback(const char* text, BFont* font)
 		return false;
 
 	const int32 count = count_font_families();
-	for (int32 i = -1; i < count; i++) {
+	for (int32 i = 0; i < count; i++) {
 		font_family family;
-		if (i < 0)
-			strlcpy(family, fFallback, sizeof(family));
-		else if (get_font_family(i, &family) != B_OK)
-			continue;
-
 		BFont fallback(*font);
-		bool hasGlyph = false;
-		if (family[0] == '\0'
+		if (get_font_family(i, &family) != B_OK
 			|| fallback.SetFamilyAndStyle(family, NULL) != B_OK) {
 			continue;
 		}
 		fallback.GetHasGlyphs(text, 1, &hasGlyph, false);
 		if (hasGlyph) {
-			fFallback = family;
+			found.fallbacks.push_back(fallback);
 			*font = fallback;
 			return true;
 		}
