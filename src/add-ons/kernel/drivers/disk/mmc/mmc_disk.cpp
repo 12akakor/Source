@@ -204,6 +204,11 @@ mmc_disk_execute_iorequest(void* data, IOOperation* operation)
 	mmc_disk_driver_info* info = (mmc_disk_driver_info*)data;
 	status_t error;
 
+	if (info->removed) {
+		info->scheduler->OperationCompleted(operation, B_DEV_NO_MEDIA, 0);
+		return B_DEV_NO_MEDIA;
+	}
+
 	if (operation->IsWrite() && info->readOnly) {
 		info->scheduler->OperationCompleted(operation, B_READ_ONLY_DEVICE, 0);
 		return B_READ_ONLY_DEVICE;
@@ -903,6 +908,7 @@ mmc_disk_init_driver(device_node* node, void** cookie)
 	memset(info, 0, sizeof(*info));
 
 	void* unused2;
+	info->id = -1;
 	info->node = node;
 	info->parent = sDeviceManager->get_parent_node(info->node);
 	sDeviceManager->get_driver(info->parent, (driver_module_info **)&info->mmc,
@@ -1059,8 +1065,17 @@ mmc_disk_uninit_driver(void* _cookie)
 		mmc_disk_flush_cache(info);
 	delete info->scheduler;
 	delete info->dmaResource;
+	if (info->id >= 0)
+		sDeviceManager->free_id(MMC_DEVICE_ID_GENERATOR, info->id);
 	sDeviceManager->put_node(info->parent);
 	free(info);
+}
+
+
+static void
+mmc_disk_get_path(mmc_disk_driver_info* info, char* path, size_t size)
+{
+	snprintf(path, size, "disk/mmc/%" B_PRId32 "/raw", info->id);
 }
 
 
@@ -1071,17 +1086,35 @@ mmc_disk_register_child_devices(void* _cookie)
 	mmc_disk_driver_info* info = (mmc_disk_driver_info*)_cookie;
 	status_t status;
 
-	int32 id = sDeviceManager->create_id(MMC_DEVICE_ID_GENERATOR);
-	if (id < 0)
-		return id;
+	info->id = sDeviceManager->create_id(MMC_DEVICE_ID_GENERATOR);
+	if (info->id < 0)
+		return info->id;
 
 	char name[64];
-	snprintf(name, sizeof(name), "disk/mmc/%" B_PRId32 "/raw", id);
+	mmc_disk_get_path(info, name, sizeof(name));
 
 	status = sDeviceManager->publish_device(info->node, name,
 		MMC_DISK_DEVICE_MODULE_NAME);
 
 	return status;
+}
+
+
+/*!	The card was taken out. The device may still be open, and is only gone for
+	good when it is closed.
+*/
+static void
+mmc_disk_device_removed(void* _cookie)
+{
+	CALLED();
+	mmc_disk_driver_info* info = (mmc_disk_driver_info*)_cookie;
+	info->removed = true;
+	if (info->id < 0)
+		return;
+
+	char name[64];
+	mmc_disk_get_path(info, name, sizeof(name));
+	sDeviceManager->unpublish_device(info->node, name);
 }
 
 
@@ -1348,7 +1381,7 @@ mmc_block_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
 			if (buffer == NULL || length < sizeof(status_t))
 				return B_BAD_VALUE;
 
-			status_t status = B_OK;
+			status_t status = info->removed ? B_DEV_NO_MEDIA : B_OK;
 			return user_memcpy(buffer, &status, sizeof(status_t));
 		}
 
@@ -1401,6 +1434,8 @@ mmc_block_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
 			// commands for an eMMC device. Not implemented yet.
 			if (info->isMMC || info->readOnly)
 				return B_NOT_SUPPORTED;
+			if (info->removed)
+				return B_DEV_NO_MEDIA;
 
 			// We know the buffer is kernel-side because it has been
 			// preprocessed in devfs
@@ -1468,7 +1503,7 @@ struct driver_module_info sMMCDiskDriver = {
 	mmc_disk_uninit_driver,
 	mmc_disk_register_child_devices,
 	NULL, // mmc_disk_rescan_child_devices,
-	NULL,
+	mmc_disk_device_removed,
 };
 
 

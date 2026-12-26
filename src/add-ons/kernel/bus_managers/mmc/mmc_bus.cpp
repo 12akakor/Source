@@ -29,6 +29,9 @@ MMCBus::MMCBus(device_node* node)
 	fSdHighSpeed(false),
 	fPendingCount(0),
 	fActiveDevice(0),
+	fCardRca(0),
+	fRemovedRca(0),
+	fCardNode(NULL),
 	fCardType(CARD_TYPE_UNKNOWN)
 {
 	CALLED();
@@ -186,8 +189,106 @@ MMCBus::_RegisterCard(const card_info& card)
 	}
 
 	// publish child device for the card
-	gDeviceManager->register_node(fNode, MMC_BUS_MODULE_NAME, attrs, NULL,
-		NULL);
+	device_node* node;
+	if (gDeviceManager->register_node(fNode, MMC_BUS_MODULE_NAME, attrs, NULL,
+			&node) != B_OK) {
+		return;
+	}
+
+	{
+		MutexLocker locker(fRegistrationLock);
+		if (fCardRca == card.rca) {
+			fCardNode = node;
+			return;
+		}
+	}
+	// RegisterInitialDevices() was still at it when the card was removed
+	gDeviceManager->unregister_node(node);
+}
+
+
+/*!	Resets all cards on the bus, for the identification that follows. */
+status_t
+MMCBus::_ResetCards()
+{
+	// Start the identification clock before the first command. The
+	// controller only sets it at startup when a card is already there:
+	// for a card inserted later, the insertion interrupt powers the slot
+	// on but leaves the clock alone (changing it there could corrupt a
+	// command in flight), so CMD0 would go out with no clock and time out.
+	// Setting it here, with the bus held, has no such race. The card
+	// also needs 1ms after power on and 74 clock cycles before its first
+	// command.
+	SetClock(400);
+	snooze(1000);
+
+	TRACE("Reset the bus...\n");
+	status_t result = ExecuteCommand(0, GO_IDLE_STATE, 0, NULL);
+	TRACE("CMD0 result: %s\n", strerror(result));
+	if (result != B_OK)
+		return result;
+
+	// CMD0 has no response, so a device that did not get it (corrupted on
+	// the wire) cannot tell us. Send it a second time: an eMMC device the
+	// firmware left in the transfer state would otherwise stay there.
+	snooze(1000);
+	result = ExecuteCommand(0, GO_IDLE_STATE, 0, NULL);
+	if (result != B_OK)
+		return result;
+
+	// Need to wait at least 8 clock cycles after CMD0 before sending the next
+	// command. With the default 400kHz clock that would be 20 microseconds,
+	// but we need to wait at least 20ms here, otherwise the next command times
+	// out
+	snooze(30000);
+	return B_OK;
+}
+
+
+/*!	Whether the memory card found by the last scan still answers. Another card,
+	or the same one after it was out of the slot, does not know the address.
+*/
+bool
+MMCBus::_IsCardThere()
+{
+	for (int attempt = 0; attempt < 3; attempt++) {
+		uint32_t response;
+		if (fController->execute_command(fCookie, SEND_STATUS,
+				(uint32)fCardRca << 16, &response) == B_OK) {
+			return true;
+		}
+		snooze(10000);
+	}
+	return false;
+}
+
+
+/*!	Unpublishes the memory card, which was taken out. Called with the bus held.
+	From here on no command for it reaches the bus any more, see
+	_ActivateDevice(): what a file system that was not unmounted still wants to
+	write must not end up on the next card.
+*/
+void
+MMCBus::_RemoveCard()
+{
+	TRACE_ALWAYS("the card was removed\n");
+
+	MutexLocker locker(fRegistrationLock);
+	fRemovedRca = fCardRca;
+	fCardRca = 0;
+	fActiveDevice = 0;
+	fPendingCount = 0;
+	device_node* node = fCardNode;
+	fCardNode = NULL;
+	locker.Unlock();
+
+	if (node == NULL)
+		return;
+
+	// The disk driver may have to finish its requests first
+	ReleaseBus();
+	gDeviceManager->unregister_node(node);
+	AcquireBus();
 }
 
 
@@ -678,6 +779,7 @@ MMCBus::_ProbeSDIO(bool publish)
 		return true;
 	}
 	uint16_t rca = response >> 16;
+	fCardRca = rca;
 	TRACE_ALWAYS("SDIO card: CMD3 answered %08" B_PRIx32 "\n", response);
 
 	// CCCR (6.9): revisions, capabilities and the common CIS pointer
@@ -775,6 +877,10 @@ MMCBus::_ActivateDevice(uint16_t rca)
 	if (fActiveDevice == rca)
 		return B_OK;
 
+	// A card that was removed, see _RemoveCard()
+	if (rca != 0 && rca != fCardRca)
+		return B_DEV_NO_MEDIA;
+
 	uint32_t response;
 	status_t result;
 	result = fController->execute_command(fCookie, SELECT_DESELECT_CARD, ((uint32)rca) << 16,
@@ -792,13 +898,6 @@ void MMCBus::_AcquireScanSemaphore()
 	ReleaseBus();
 	acquire_sem(fScanSemaphore);
 	AcquireBus();
-}
-
-
-void
-MMCBus::_TerminateBus()
-{
-	fController->terminate_bus(fCookie);
 }
 
 
@@ -829,36 +928,10 @@ MMCBus::_WorkerThread(void* cookie)
 			return B_OK;
 		}
 
-		// Start the identification clock before the first command. The
-		// controller only sets it at startup when a card is already there:
-		// for a card inserted later, the insertion interrupt powers the slot
-		// on but leaves the clock alone (changing it there could corrupt a
-		// command in flight), so CMD0 would go out with no clock and time out.
-		// Setting it here, with the bus held, has no such race. The card
-		// also needs 1ms after power on and 74 clock cycles before its first
-		// command.
-		bus->SetClock(400);
-		snooze(1000);
-
-		TRACE("Reset the bus...\n");
-		result = bus->ExecuteCommand(0, GO_IDLE_STATE, 0, NULL);
-		TRACE("CMD0 result: %s\n", strerror(result));
-
-		// CMD0 has no response, so a device that did not get it (corrupted on
-		// the wire) cannot tell us. Send it a second time: an eMMC device the
-		// firmware left in the transfer state would otherwise stay there.
-		if (result == B_OK) {
-			snooze(1000);
-			result = bus->ExecuteCommand(0, GO_IDLE_STATE, 0, NULL);
-		}
+		result = bus->_ResetCards();
 	} while (result != B_OK);
 
-	// Need to wait at least 8 clock cycles after CMD0 before sending the next
-	// command. With the default 400kHz clock that would be 20 microseconds,
-	// but we need to wait at least 20ms here, otherwise the next command times
-	// out
-	snooze(30000);
-
+	bool firstScan = true;
 	while (bus->fStatus != B_SHUTTING_DOWN) {
 		// An eMMC device is soldered to the board and never goes away. A
 		// second scan request (for example from the card presence interrupt)
@@ -872,6 +945,21 @@ MMCBus::_WorkerThread(void* cookie)
 			bus->_AcquireScanSemaphore();
 			continue;
 		}
+
+		// Nothing to do if the card did not change. An SDIO card is not
+		// looked after here: CMD13 is not for it.
+		if (bus->fCardRca != 0 && bus->fCardType != CARD_TYPE_SDIO) {
+			if (bus->_IsCardThere()) {
+				bus->_AcquireScanSemaphore();
+				continue;
+			}
+			bus->_RemoveCard();
+		}
+		if (!firstScan && bus->_ResetCards() != B_OK) {
+			bus->_AcquireScanSemaphore();
+			continue;
+		}
+		firstScan = false;
 
 		TRACE("Scanning the bus\n");
 
@@ -979,10 +1067,9 @@ MMCBus::_WorkerThread(void* cookie)
 		} else if (response != probe) {
 			ERROR("Card does not support voltage range (expected %x, "
 				"reply %x)\n", probe, response);
-			bus->_TerminateBus();
 			bus->_InitialScanDone();
-			bus->ReleaseBus();
-			return B_ERROR;
+			bus->_AcquireScanSemaphore();
+			continue;
 		}
 
 		// Probe OCR, waiting for card to become ready
@@ -1099,21 +1186,33 @@ MMCBus::_WorkerThread(void* cookie)
 				}
 			}
 		} else if (bus->ExecuteCommand(0, ALL_SEND_CID, 0, cid) == B_OK) {
-			bus->ExecuteCommand(0, SD_SEND_RELATIVE_ADDR, 0, &response);
+			// The card chooses its address. Ask for another one if it is that
+			// of the card before it, for which commands may still come.
+			status = B_ERROR;
+			rca = 0;
+			for (int attempt = 0; attempt < 10; attempt++) {
+				status = bus->ExecuteCommand(0, SD_SEND_RELATIVE_ADDR, 0,
+					&response);
+				if (status != B_OK)
+					break;
+				rca = response >> 16;
+				if (rca != 0 && rca != bus->fRemovedRca)
+					break;
+				status = B_ERROR;
+			}
 
 			TRACE("RCA: %x Status: %x\n", response >> 16, response & 0xFFFF);
 
-			if ((response & 0xFF00) != 0x500) {
-				TRACE("Card did not enter data state\n");
-				// This probably means there are no more cards to scan on the
-				// bus, so exit the loop.
-				break;
+			if (status != B_OK) {
+				ERROR("the card did not get an address\n");
+				bus->_InitialScanDone();
+				bus->_AcquireScanSemaphore();
+				continue;
 			}
 
 			// The card now has an RCA and it entered the data phase, which
 			// means our initializing job is over, we can pass it on to the
 			// mmc_disk driver.
-			rca = response >> 16;
 			SDCid sdCid(cid);
 			vendor = sdCid.VendorID();
 			sdCid.ProductName(name);
@@ -1136,6 +1235,10 @@ MMCBus::_WorkerThread(void* cookie)
 			card.year = year;
 			card.rca = rca;
 			card.type = cardType;
+			{
+				MutexLocker locker(bus->fRegistrationLock);
+				bus->fCardRca = rca;
+			}
 			// Only one card per bus is supported, so it is the only one the
 			// clock has to suit
 			if (!is_mmc_card_type((card_type)cardType))
@@ -1145,10 +1248,6 @@ MMCBus::_WorkerThread(void* cookie)
 
 		// The first scan is over, whether it found something or not
 		bus->_InitialScanDone();
-
-		// FIXME we also need to unpublish devices that are gone. Probably need
-		// to "ping" all RCAs somehow? Or is there an interrupt we can look for
-		// to detect added/removed cards?
 
 		// Wait for the next scan request
 		// The thread will spend most of its time waiting here
