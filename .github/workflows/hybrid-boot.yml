@@ -144,6 +144,9 @@ jobs:
               fi
               ../configure "$@" --distro-compatibility default
               if [ "${ARCH}" = x86_64 ]; then
+                # as in pr-gate.yml
+                jam -q -j"$(nproc)" "<build>package_repo"
+                (cd /src && .github/scripts/prepare-haikuports-security-repo.sh)
                 # The package is not in the firmware-mirror release yet, so
                 # build it here, as the pdfium workflow does.
                 apt-get update -qq; apt-get install -y -qq ninja-build python3
