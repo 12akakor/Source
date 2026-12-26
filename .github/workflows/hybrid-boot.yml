@@ -438,6 +438,12 @@ jobs:
               if ! grep -qaE '^(OK|FAIL) epub_core_test' "${log}"; then
                 echo "sendkey ret" | socat - "UNIX-CONNECT:${sock}" >/dev/null || true
               fi
+              if grep -qa '^READY FOR KEYS' "${log}"; then
+                for key in x alt-s; do
+                  echo "sendkey ${key}" | socat - "UNIX-CONNECT:${sock}" >/dev/null || true
+                  sleep 2
+                done
+              fi
               sleep 15
               elapsed=$(( elapsed + 15 ))
             done

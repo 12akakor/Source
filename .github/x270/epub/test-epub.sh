@@ -50,6 +50,11 @@ sleep 8
 check "open shows a book in StyledEdit" \
 	eval 'ps | grep -v grep | grep -q "StyledEdit.*"'
 
+# with #2058: the runner presses a key and Alt+S in that window now
+echo "READY FOR KEYS"
+sleep 60
+check "a key and Save leave the book as it is" cmp $book alice.epub
+
 if [ $fail = 0 ]; then echo "ALL TESTS PASSED"; else echo "SOME TESTS FAILED"; fi
 
 # to look at: the settings, next to the book
