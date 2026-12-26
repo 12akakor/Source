@@ -17,6 +17,7 @@
 #include <bluetooth/bdaddrUtils.h>
 #include <bluetooth/bluetooth_error.h>
 #include <bluetooth/LinkKeyUtils.h>
+#include <bluetooth/sdp.h>
 #include <bluetooth/HCI/btHCI_event.h>
 
 #include <PincodeWindow.h>
@@ -1872,6 +1873,7 @@ LocalDeviceImpl::CreateConnection(BMessage* message)
 	}
 
 	rdConn->outgoing = true;
+	rdConn->connect_attempt++;
 	message->FindString("name", &rdConn->friendly_name);
 	message->FindUInt8("pscan_rep_mode", &rdConn->pscan_rep_mode);
 	message->FindUInt16("clock_offset", &rdConn->clock_offset);
@@ -1911,6 +1913,9 @@ LocalDeviceImpl::CreateConnection(BMessage* message)
 
 	if (fHCIDelegate->IssueCommand(command.Data(), command.Size()) == B_ERROR) {
 		TRACE_BT("LocalDeviceImpl: Command issued error for %s\n", __FUNCTION__);
+		// it is not being connected: it can be asked for again
+		if (rdConn->conn_state == RemoteDevice::CONNECTING)
+			_LinkDown(rdConn);
 		return;
 	} else {
 		TRACE_BT("LocalDeviceImpl: Command issued for %s\n", __FUNCTION__);
@@ -2062,6 +2067,128 @@ LocalDeviceImpl::AllowRoleSwitch()
 }
 
 
+/*!	Whether \a rd plays sound: its SDP records tell (an Audio Sink), or its
+	class (audio/video) as long as they were not read.
+*/
+static bool
+is_audio_sink(const ServerRemoteDevice* rd)
+{
+	for (uint8 i = 0; i < rd->serviceClassCount; i++) {
+		if (rd->serviceClasses[i] == SDP_SERVICE_CLASS_AUDIO_SINK)
+			return true;
+	}
+	return rd->serviceClassCount == 0 && (rd->classOfDevice[1] & 0x1f) == 0x04;
+}
+
+
+/*!	Connects the next paired audio device (speakers, headphones) from
+	\a index on that is not connected: unlike keyboards and mice, these wait
+	for the computer to connect them. Returns whether it started a
+	connection, and moves \a index past that device. A controller pages one
+	device at a time, so the caller waits before asking for the next one.
+*/
+bool
+LocalDeviceImpl::ReconnectAudioDevice(int32& index)
+{
+	for (; index < fRemoteDevicesList.CountItems(); index++) {
+		ServerRemoteDevice* rd = fRemoteDevicesList.ItemAt(index);
+		if (!is_audio_sink(rd) || !_CanReconnect(rd))
+			continue;
+
+		_Reconnect(rd);
+		index++;
+		return true;
+	}
+
+	return false;
+}
+
+
+/*!	Connects the paired device with the address \a address, for a client
+	that needs a link to it (an audio output that has something to play).
+	Returns whether it started a connection: not when the device is not
+	paired, or is connected or connecting already.
+*/
+bool
+LocalDeviceImpl::ConnectPairedDevice(const bdaddr_t& address)
+{
+	ServerRemoteDevice* rd = RemoteDeviceByAddr(address);
+	if (rd == NULL || !_CanReconnect(rd))
+		return false;
+
+	_Reconnect(rd);
+	return true;
+}
+
+
+bool
+LocalDeviceImpl::_CanReconnect(ServerRemoteDevice* rd)
+{
+	// the LE manager connects the LE devices, whose bonds it keeps itself
+	return rd->conn_state == RemoteDevice::DISCONNECTED && fBonds != NULL
+		&& fBonds->IsBonded(rd->bdaddr);
+}
+
+
+void
+LocalDeviceImpl::_Reconnect(ServerRemoteDevice* rd)
+{
+	// what every controller can do; the features give more when known
+	static const int16 kBasicPacketTypes
+		= HCI_DM1 | HCI_DH1 | HCI_DM3 | HCI_DH3 | HCI_DM5 | HCI_DH5;
+
+	TRACE_BT("LocalDeviceImpl: reconnecting %s\n", rd->friendly_name.String());
+
+	BMessage request(BT_REQ_CREATE_CONN);
+	request.AddData("bdaddr", B_ANY_TYPE, &rd->bdaddr, sizeof(bdaddr_t));
+	request.AddString("name", rd->friendly_name);
+	request.AddUInt32("record", rd->classOfDevice[0]
+		| rd->classOfDevice[1] << 8 | rd->classOfDevice[2] << 16);
+	int16 packetType;
+	if (fProperties->FindInt16("packet_type", &packetType) != B_OK)
+		packetType = kBasicPacketTypes;
+	request.AddUInt16("packet type", (uint16)packetType);
+	request.AddUInt8("pscan_rep_mode", rd->pscan_rep_mode);
+	request.AddUInt16("clock_offset", rd->clock_offset);
+	bool roleSwitch;
+	if (fProperties->FindBool("role_switch_capable", &roleSwitch) != B_OK)
+		roleSwitch = false;
+	request.AddUInt8("role_switch", roleSwitch ? 1 : 0);
+
+	CreateConnection(&request);
+
+	// A command or its answer can get lost, and then no Connection Complete
+	// comes: without this, the device would stay CONNECTING, and never be
+	// connected again. The attempt number keeps the timeout of an earlier
+	// attempt from ending this one.
+	static const bigtime_t kConnectTimeout = 10000000;
+		// past the page timeout (5.12 s by default)
+	BMessage timeout(kMsgConnectTimeout);
+	timeout.AddInt32("hci_id", GetID());
+	timeout.AddData("bdaddr", B_ANY_TYPE, &rd->bdaddr, sizeof(bdaddr_t));
+	timeout.AddUInt32("attempt", rd->connect_attempt);
+	BMessageRunner::StartSending(be_app_messenger, &timeout,
+		kConnectTimeout, 1);
+}
+
+
+/*!	A connection asked for by _Reconnect() that got no answer: the device
+	can be connected again.
+*/
+void
+LocalDeviceImpl::ConnectTimedOut(const bdaddr_t& address, uint32 attempt)
+{
+	ServerRemoteDevice* rd = RemoteDeviceByAddr(address);
+	if (rd != NULL && rd->connect_attempt == attempt
+		&& rd->conn_state == RemoteDevice::CONNECTING
+		&& rd->handle == kInvalidHandle) {
+		TRACE_BT("LocalDeviceImpl: no answer connecting %s\n",
+			rd->friendly_name.String());
+		_LinkDown(rd);
+	}
+}
+
+
 /*!	Sets the controller up from a known state. A reset first: a controller
 	that was open before, under a previous server, still has its links,
 	scan mode and event mask, which nobody here knows about. Then one command
@@ -2110,6 +2237,11 @@ LocalDeviceImpl::_SendInitStep()
 		fInitStep = -1;
 		TRACE_BT("LocalDeviceImpl: controller ready\n");
 		SetUpLowEnergy(kSetUpLEFeatures, 0);
+
+		// the paired speakers and headphones, clear of the LE set-up
+		BMessage reconnect(kMsgReconnectAudio);
+		reconnect.AddInt32("hci_id", GetID());
+		BMessageRunner::StartSending(be_app_messenger, &reconnect, 2000000, 1);
 		return;
 	}
 

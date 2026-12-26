@@ -45,7 +45,8 @@ struct ServerRemoteDevice
 							conn_state(RemoteDevice::DISCONNECTED),
 							outgoing(false),
 							announced(false),
-							services_running(0)
+							services_running(0),
+							connect_attempt(0)
 						{
 							memset(&bdaddr, 0, sizeof(bdaddr));
 							memset(classOfDevice, 0, sizeof(classOfDevice));
@@ -82,11 +83,17 @@ struct ServerRemoteDevice
 		// the user was told that the device is connected
 	int32				services_running;
 		// a services thread reads the records of the device now
+	uint32				connect_attempt;
+		// counts the Create Connection commands, so a timeout knows its own
 };
 
 
 // sent to the server when a command of the controller setup got no answer
 static const uint32 kMsgInitTimeout = 'btIT';
+// "hci_id", "index": see LocalDeviceImpl::ReconnectAudioDevice()
+static const uint32 kMsgReconnectAudio = 'rcAu';
+// "hci_id", "bdaddr", "attempt": see LocalDeviceImpl::ConnectTimedOut()
+static const uint32 kMsgConnectTimeout = 'cnTo';
 
 typedef BObjectList<ServerRemoteDevice> RemoteDevicesList;
 
@@ -128,6 +135,9 @@ public:
 	bool		IsDiscoverable() const { return fDiscoverable; }
 	void		RequestRemoteName(ServerRemoteDevice* rd);
 	void		AllowRoleSwitch();
+	bool		ReconnectAudioDevice(int32& index);
+	bool		ConnectPairedDevice(const bdaddr_t& address);
+	void		ConnectTimedOut(const bdaddr_t& address, uint32 attempt);
 
 	// steps of the set-up of Bluetooth Low Energy: each one is sent when
 	// the controller has answered the one before
@@ -200,6 +210,8 @@ private:
 
 	void _LinkUp(ServerRemoteDevice* rd, uint16 handle);
 	void _LinkDown(ServerRemoteDevice* rd);
+	bool _CanReconnect(ServerRemoteDevice* rd);
+	void _Reconnect(ServerRemoteDevice* rd);
 
 	void HandleUnexpectedEvent(struct hci_event_header* event);
 	void HandleExpectedRequest(struct hci_event_header* event,

@@ -47,6 +47,8 @@
 
 // a bond changed (BondStore::Listener): to the watchers, from the looper
 static const uint32 kMsgBondChanged = 'btBX';
+// longer than the page timeout of the controllers (5.12 s by default)
+static const bigtime_t kReconnectInterval = 6000000;
 
 
 status_t
@@ -448,6 +450,53 @@ void BluetoothServer::MessageReceived(BMessage* message)
 			}
 			fLEManager->Pair(DetachCurrentMessage());
 			return;
+
+		case kMsgReconnectAudio:
+		{
+			LocalDeviceImpl* lDeviceImpl = LocateDelegateFromMessage(message);
+			int32 index = message->GetInt32("index", 0);
+			if (lDeviceImpl == NULL
+				|| !lDeviceImpl->ReconnectAudioDevice(index))
+				return;
+
+			// the next one once the controller gave up paging this one
+			BMessage next(kMsgReconnectAudio);
+			next.AddInt32("hci_id", lDeviceImpl->GetID());
+			next.AddInt32("index", index);
+			BMessageRunner::StartSending(be_app_messenger, &next,
+				kReconnectInterval, 1);
+			return;
+		}
+
+		case kMsgConnectTimeout:
+		{
+			LocalDeviceImpl* lDeviceImpl = LocateDelegateFromMessage(message);
+			const bdaddr_t* address;
+			ssize_t size;
+			uint32 attempt;
+			if (lDeviceImpl != NULL && message->FindData("bdaddr", B_ANY_TYPE,
+					(const void**)&address, &size) == B_OK
+				&& size == sizeof(bdaddr_t)
+				&& message->FindUInt32("attempt", &attempt) == B_OK) {
+				lDeviceImpl->ConnectTimedOut(*address, attempt);
+			}
+			return;
+		}
+
+		case BT_MSG_CONNECT_PAIRED_DEVICE:
+		{
+			const bdaddr_t* address;
+			ssize_t size;
+			if (message->FindData("bdaddr", B_ANY_TYPE, (const void**)&address,
+					&size) != B_OK || size != sizeof(bdaddr_t)) {
+				return;
+			}
+			for (int32 i = 0; i < fLocalDevicesList.CountItems(); i++) {
+				if (fLocalDevicesList.ItemAt(i)->ConnectPairedDevice(*address))
+					break;
+			}
+			return;
+		}
 
 		case BT_MSG_COUNT_LOCAL_DEVICES:
 			status = HandleLocalDevicesCount(message, &reply);
