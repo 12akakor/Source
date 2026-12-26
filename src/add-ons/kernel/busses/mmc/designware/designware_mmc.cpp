@@ -510,6 +510,7 @@ DwMmc::_CommandFlags(uint8 command, uint32* flags, bool* busy,
 			*flags = 0;
 			break;
 		case SD_APP_CMD:
+		case SEND_STATUS:
 		case SD_ERASE_WR_BLK_START:
 		case SD_ERASE_WR_BLK_END:
 		case SD_READ_SINGLE_BLOCK:
