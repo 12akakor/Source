@@ -53,6 +53,25 @@ else
 fi
 sed 's/^/  /' /tmp/se.log
 printf '{\\rtf1\\ansi This is {\\b rich} text.\\par}' > /boot/home/Desktop/rich.rtf
+# RTF: escaped characters and line breaks, read and there and back
+rtf_text='One \{a\} 1\{2 b\\c\line Two\par Three'
+printf '%s' "{\rtf1\ansi $rtf_text}" > /tmp/r-bare.rtf
+printf '%s' "{\rtf1\ansi {\b Bold} $rtf_text}" > /tmp/r-bold.rtf
+printf 'One {a} 1{2 b\\c\nTwo\nThree' > /tmp/r-bare.want
+printf 'Bold One {a} 1{2 b\\c\nTwo\nThree' > /tmp/r-bold.want
+for n in bare bold; do
+	rm -f /tmp/r-$n.txt /tmp/r-$n.stxt /tmp/r-$n-2.rtf /tmp/r-$n-2.txt
+	translate /tmp/r-$n.rtf /tmp/r-$n.txt TEXT > /dev/null 2>&1
+	cmp /tmp/r-$n.txt /tmp/r-$n.want && pass "RTF $n: reads the right text" \
+		|| { bad "RTF $n: reads the right text"; sed 's/^/  got: /' /tmp/r-$n.txt; echo; }
+	translate /tmp/r-$n.rtf /tmp/r-$n.stxt STXT > /dev/null 2>&1
+	translate /tmp/r-$n.stxt /tmp/r-$n-2.rtf RTF > /dev/null 2>&1
+	translate /tmp/r-$n-2.rtf /tmp/r-$n-2.txt TEXT > /dev/null 2>&1
+	cmp /tmp/r-$n-2.txt /tmp/r-$n.want && pass "RTF $n: the text survives STXT and RTF" \
+		|| { bad "RTF $n: the text survives STXT and RTF"; sed 's/^/  got: /' /tmp/r-$n-2.txt; echo; }
+done
+cp /tmp/r-bold.rtf /boot/home/Desktop/escaped.rtf
+
 printf '{\\rtf1\\ansi This text has no style.\\par}' > /boot/home/Desktop/plain.rtf
 
 # what a double click does
