@@ -39,6 +39,21 @@ target desktop {
 		if file_exists /dev/sensor/accelerometer
 	}
 
+	# connects the paired devices; the first time, before there is anything
+	# to connect, the Bluetooth preferences start it. Not named after the signature: a BMessenger for
+	# it would wait for this job, also when it is not going to run
+	job start-bluetooth-server {
+		launch /system/servers/bluetooth_server
+		if {
+			or {
+				file_exists /boot/system/settings/bluetooth
+				file_exists ~/config/settings/Bluetooth_paired_devices
+			}
+		}
+		on initial_volumes_mounted
+		no_safemode
+	}
+
 	job user-bootscript {
 		launch /bin/sh ~/config/settings/boot/UserBootscript
 	}
