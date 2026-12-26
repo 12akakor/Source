@@ -138,6 +138,9 @@ struct bluetooth_device : DoublyLinkedListLinkImpl<bluetooth_device> {
 	int32						rxGaps;
 		// the HCI module's: a bit per packet type, set when received data of
 		// that type had to be dropped
+	uint16						leMtu;
+		// of the ACL packets on LE links (LE Read Buffer Size); 0: they
+		// share the BR/EDR buffers, and mtu applies
 };
 #else
 struct bluetooth_device;

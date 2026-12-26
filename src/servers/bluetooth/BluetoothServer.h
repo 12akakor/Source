@@ -55,6 +55,8 @@ typedef PortListener<struct hci_event_header,
 						// result); the kernel waits for no one
 	> BluetoothPortListener;
 
+class LEManager;
+
 class BluetoothServer : public BApplication, public BondStore::Listener
 {
 public:
@@ -84,6 +86,7 @@ public:
 	status_t    HandleSimpleRequest(BMessage* message, BMessage* reply);
 
 	void		NotifyWatchers(BMessage* notice);
+	void		NotifyLEWatchers(BMessage* notice);
 	void		StartServices(ServerRemoteDevice* rd);
 	// only reads them, for a device that connected to us
 	void		ReadServices(ServerRemoteDevice* rd);
@@ -118,6 +121,7 @@ private:
 
 	void				_AddLocalDevice(const char* path);
 	void				_RemoveLocalDevice(LocalDeviceImpl* device);
+	void				_IssueProgramCommand(BMessage* request);
 	LocalDeviceImpl*	_LocalDeviceByPath(const char* path);
 	void				_RescanDevices();
 	void				_KeepServiceClasses(ServerRemoteDevice* rd,
@@ -142,10 +146,16 @@ private:
 	BLocker				fDevicesLock;
 	LocalDevicesList   	fLocalDevicesList;
 	WatchersList		fWatchersList;
+	WatchersList		fLEWatchersList;
+		// changed and read with the devices lock held
 
 
 	// Notification system
 	BluetoothPortListener*	fEventListener2;
+	LEManager*				fLEManager;
+	BObjectList<BMessage>	fLEWaitingRequests;
+		// programs' raw commands held until the LE manager has the
+		// controller free (kMsgLEControllerFree), in order
 	
 	DeviceManager*			fDeviceManager;
 	
