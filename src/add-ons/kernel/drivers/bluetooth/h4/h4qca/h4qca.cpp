@@ -37,8 +37,10 @@
 #include <lock.h>
 #include <net_buffer.h>
 #include <util/AutoLock.h>
+#include <util/list.h>
 
 #include <bluetooth/HCI/btHCI.h>
+#include <bluetooth/HCI/btHCI_acl.h>
 #include <bluetooth/HCI/btHCI_transport.h>
 
 #include "meson_uart.h"
@@ -62,12 +64,15 @@ extern "C" {
 #define H4_EVENT			0x04
 
 #define HCI_RESET					0x0c03
+#define HCI_READ_BUFFER_SIZE		0x1005
 #define HCI_READ_BD_ADDR			0x1009
 #define HCI_QCA_DOWNLOAD			0xfc00
 #define  DOWNLOAD_VERSION			0x19
 #define  DOWNLOAD_TLV				0x1e
 #define HCI_QCA_SET_RATE			0xfc48
+#define HCI_EVENT_DISCONNECTED		0x05
 #define HCI_EVENT_COMMAND_COMPLETE	0x0e
+#define HCI_EVENT_COMPLETED_PACKETS	0x13
 #define HCI_EVENT_VENDOR			0xff
 #define  VENDOR_VERSION				0x19
 #define  VENDOR_TLV					0x04
@@ -79,6 +84,9 @@ extern "C" {
 static const uint32 kBluetoothEnablePin = 96;
 
 static const bigtime_t kCommandTimeout = 2000000;
+
+// what may wait for the controller before the L2CAP layer holds its data back
+static const int32 kMaxQueuedPackets = 256;
 
 // The speeds to try, with their codes for the controller. It starts at
 // 115200. 2 MBit/s is the fastest one that both sides reach exactly.
@@ -113,6 +121,19 @@ static hci_id sHciId = -1;
 static bt_hci_statistics sStatistics;
 static uint8 sSendBuffer[1 + HCI_MAX_FRAME_SIZE];
 
+// The data on its way to the controller. A thread sends it, as long as the
+// controller has room for it.
+static mutex sDataLock = MUTEX_INITIALIZER("h4qca data");
+static struct list sQueue;			// of net_buffers
+static int32 sQueued;
+static int32 sMaxPackets;			// the controller's room
+static uint16 sMaxPacketSize;
+static int32 sRoom;					// what is left of it
+static uint16 sPending[0x1000];		// packets in the controller, by handle
+static bluetooth_device* sDevice;
+static sem_id sDataSem = -1;
+static thread_id sDataThread = -1;
+
 // the receiving side's state: the packet being put together
 static uint8 sPacket[HCI_MAX_FRAME_SIZE];
 static uint8 sType;
@@ -130,6 +151,84 @@ static uint8 sSetupEvent[HCI_MAX_EVENT_SIZE];
 static size_t sSetupEventSize;
 
 
+//	#pragma mark - flow control
+
+
+static void
+set_queued_locked(int32 count)
+{
+	sQueued = count;
+	sDevice->aclRoom = max_c(0, kMaxQueuedPackets - count);
+}
+
+
+static uint16
+packet_handle(net_buffer* buffer)
+{
+	uint8 header[2] = {};
+	sBuffers->read(buffer, 0, header, sizeof(header));
+	return (header[0] | header[1] << 8) & 0x0fff;
+}
+
+
+/*!	Drops the queued packets for \a handle, or all if it is -1. */
+static void
+drop_packets_locked(int32 handle)
+{
+	net_buffer* next = (net_buffer*)list_get_first_item(&sQueue);
+	while (net_buffer* buffer = next) {
+		next = (net_buffer*)list_get_next_item(&sQueue, buffer);
+		if (handle >= 0 && packet_handle(buffer) != handle)
+			continue;
+		list_remove_item(&sQueue, buffer);
+		set_queued_locked(sQueued - 1);
+		sBuffers->free(buffer);
+	}
+}
+
+
+/*!	HCI flow control (Core Specification, Vol 4, Part E 4.1.1): the controller
+	has room for a number of data packets, and tells with Number Of Completed
+	Packets when it has sent some. It does not count those of a link that
+	ended, nor those before a reset.
+
+	shortcut: an LE link takes from the same room, though the controller may
+	have separate, fewer buffers for it. Input devices are sent one short
+	packet at a time; count them apart when something sends more over LE.
+*/
+static void
+count_completed_packets(const uint8* event, size_t length)
+{
+	MutexLocker locker(sDataLock);
+	const uint8* data = event + 2;
+	length -= 2;
+
+	if (event[0] == HCI_EVENT_COMPLETED_PACKETS && length >= 1) {
+		for (size_t i = 0; i < data[0] && 1 + 4 * (i + 1) <= length; i++) {
+			const uint8* entry = data + 1 + 4 * i;
+			uint16 handle = (entry[0] | entry[1] << 8) & 0x0fff;
+			uint16 count = min_c(entry[2] | entry[3] << 8, sPending[handle]);
+			sPending[handle] -= count;
+			sRoom += count;
+		}
+	} else if (event[0] == HCI_EVENT_DISCONNECTED && length >= 3
+		&& data[0] == 0) {
+		uint16 handle = (data[1] | data[2] << 8) & 0x0fff;
+		sRoom += sPending[handle];
+		sPending[handle] = 0;
+		drop_packets_locked(handle);
+	} else if (event[0] == HCI_EVENT_COMMAND_COMPLETE && length >= 3
+		&& (data[1] | data[2] << 8) == HCI_RESET) {
+		memset(sPending, 0, sizeof(sPending));
+		sRoom = sMaxPackets;
+		drop_packets_locked(-1);
+	} else
+		return;
+
+	release_sem(sDataSem);
+}
+
+
 //	#pragma mark - receiving
 
 
@@ -139,6 +238,8 @@ deliver(uint8 type, uint8* data, size_t length)
 {
 	sStatistics.successfulRX++;
 	if (atomic_get(&sReady) != 0) {
+		if (type == H4_EVENT)
+			count_completed_packets(data, length);
 		sHci->PostTransportPacket(sHciId, type == H4_EVENT ? BT_EVENT : BT_ACL,
 			data, length);
 		return;
@@ -243,40 +344,88 @@ send_packet_locked(uint8 type, size_t length)
 }
 
 
+/*!	Sends a command or a data packet. */
+static status_t
+send_buffer(net_buffer* buffer)
+{
+	MutexLocker locker(sSendLock);
+	if (atomic_get(&sReady) == 0)
+		return B_DEV_NOT_READY;
+	size_t size = buffer->size;
+	if (size > HCI_MAX_FRAME_SIZE)
+		return B_BAD_VALUE;
+	status_t status = sBuffers->read(buffer, 0, sSendBuffer + 1, size);
+	if (status != B_OK)
+		return status;
+	return send_packet_locked(buffer->protocol == BT_COMMAND
+		? H4_COMMAND : H4_ACL, size);
+}
+
+
+static net_buffer*
+next_data_packet()
+{
+	MutexLocker locker(sDataLock);
+	if (sRoom == 0)
+		return NULL;
+	net_buffer* buffer = (net_buffer*)list_remove_head_item(&sQueue);
+	if (buffer != NULL) {
+		set_queued_locked(sQueued - 1);
+		sRoom--;
+		sPending[packet_handle(buffer)]++;
+	}
+	return buffer;
+}
+
+
+static status_t
+data_thread(void*)
+{
+	while (acquire_sem(sDataSem) == B_OK) {
+		while (net_buffer* buffer = next_data_packet()) {
+			if (send_buffer(buffer) != B_OK) {
+				// the controller did not get it, and will not count it
+				MutexLocker locker(sDataLock);
+				uint16 handle = packet_handle(buffer);
+				if (sPending[handle] > 0) {
+					sPending[handle]--;
+					sRoom++;
+				}
+			}
+			sBuffers->free(buffer);
+		}
+	}
+	return B_OK;
+}
+
+
 /*!	The HCI layer's hook. Commands stay the caller's; data is the
 	transport's to free, sent or not.
 */
 static status_t
-send_buffer(hci_id id, net_buffer* buffer)
+send_hook(hci_id id, net_buffer* buffer)
 {
-	MutexLocker locker(sSendLock);
-	status_t status = B_DEV_NOT_READY;
-	if (id == sHciId && atomic_get(&sReady) != 0) {
-		size_t size = buffer->size;
-		if (buffer->protocol != BT_COMMAND && buffer->protocol != BT_ACL)
-			status = B_NOT_SUPPORTED;
-		else if (size > HCI_MAX_FRAME_SIZE)
-			status = B_BAD_VALUE;
-		else {
-			status = sBuffers->read(buffer, 0, sSendBuffer + 1, size);
-			if (status == B_OK) {
-				status = send_packet_locked(buffer->protocol == BT_COMMAND
-					? H4_COMMAND : H4_ACL, size);
-			}
-		}
-	}
-	locker.Unlock();
+	if (buffer->protocol == BT_COMMAND)
+		return id == sHciId ? send_buffer(buffer) : B_DEV_NOT_READY;
+	if (buffer->protocol != BT_ACL)
+		return B_NOT_SUPPORTED;
 
-	if (buffer->protocol == BT_ACL)
+	MutexLocker locker(sDataLock);
+	if (id != sHciId || atomic_get(&sReady) == 0) {
 		sBuffers->free(buffer);
-	return status;
+		return B_DEV_NOT_READY;
+	}
+	list_add_item(&sQueue, buffer);
+	set_queued_locked(sQueued + 1);
+	release_sem_etc(sDataSem, 1, B_DO_NOT_RESCHEDULE);
+	return B_OK;
 }
 
 
 static bt_hci_transport_hooks sHooks = {
-	&send_buffer,
-	&send_buffer,
-	&send_buffer,
+	&send_hook,
+	&send_hook,
+	&send_hook,
 	NULL,
 	NULL,
 	H4
@@ -537,7 +686,18 @@ setup_controller(uint32 rate, uint8 code)
 		"%02x:%02x:%02x:%02x:%02x:%02x\n", (system_time() - start) / 1000,
 		rate, address[5], address[4], address[3], address[2], address[1],
 		address[0]);
-	return B_OK;
+
+	// size of a data packet (2), of a voice packet (1), number of each (2)
+	status = hci_command(HCI_READ_BUFFER_SIZE, 7);
+	if (status != B_OK) {
+		ERROR("no buffer size from the controller: %s\n", strerror(status));
+		return status;
+	}
+	sMaxPacketSize = sSetupEvent[6] | sSetupEvent[7] << 8;
+	sMaxPackets = sSetupEvent[9] | sSetupEvent[10] << 8;
+	INFO("the controller takes %" B_PRId32 " data packets of %u bytes\n",
+		sMaxPackets, sMaxPacketSize);
+	return sMaxPackets > 0 ? B_OK : B_BAD_DATA;
 }
 
 
@@ -552,9 +712,20 @@ take_down()
 	atomic_set(&sReady, 0);
 	mutex_unlock(&sSendLock);
 
+	delete_sem(sDataSem);
+	sDataSem = -1;
+	if (sDataThread >= 0)
+		wait_for_thread(sDataThread, NULL);
+	sDataThread = -1;
+
 	meson_uart_close();
-	if (sHciId >= 0)
+	if (sDevice != NULL) {
+		mutex_lock(&sDataLock);
+		drop_packets_locked(-1);
+		mutex_unlock(&sDataLock);
 		sHci->UnregisterDriver(sHciId);
+	}
+	sDevice = NULL;
 	sHciId = -1;
 
 	if (sSetupSem >= 0)
@@ -569,6 +740,9 @@ bring_up(const h4qca_driver* driver)
 	sSetupSem = create_sem(0, "h4qca setup");
 	if (sSetupSem < 0)
 		return sSetupSem;
+	sDataSem = create_sem(0, "h4qca data");
+	if (sDataSem < 0)
+		return sDataSem;
 
 	sType = 0;
 	sAwaitedCode = 0;
@@ -590,11 +764,29 @@ bring_up(const h4qca_driver* driver)
 	if (status != B_OK)
 		return status;
 
-	bluetooth_device* device;
-	status = sHci->RegisterDriver(&sHooks, &device);
-	if (status != B_OK)
+	status = sHci->RegisterDriver(&sHooks, &sDevice);
+	if (status != B_OK) {
+		sDevice = NULL;
 		return status;
-	sHciId = device->index;
+	}
+	sHciId = sDevice->index;
+
+	// The HCI layer cuts the data into packets of this size. It starts with
+	// the 48 bytes that every controller takes, too little for sound.
+	if (sMaxPacketSize >= sDevice->mtu) {
+		sDevice->mtu = min_c(sMaxPacketSize,
+			HCI_MAX_FRAME_SIZE - HCI_ACL_HDR_SIZE);
+	}
+	list_init(&sQueue);
+	memset(sPending, 0, sizeof(sPending));
+	sRoom = sMaxPackets;
+	set_queued_locked(0);
+
+	sDataThread = spawn_kernel_thread(data_thread, "h4qca data",
+		B_URGENT_DISPLAY_PRIORITY, NULL);
+	if (sDataThread < 0)
+		return sDataThread;
+	resume_thread(sDataThread);
 	atomic_set(&sReady, 1);
 	return B_OK;
 }

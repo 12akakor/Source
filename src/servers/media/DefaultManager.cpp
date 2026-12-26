@@ -474,6 +474,13 @@ DefaultManager::_RescanThread()
 		_ForgetGoneNode(&fPhysicalVideoOut);
 		_ForgetGoneNode(&fPhysicalVideoIn);
 
+		// An audio output that is unplugged keeps its node (_HandlePresence()),
+		// but a Bluetooth speaker that is no longer paired is withdrawn, and
+		// the mixer was left connected to nothing.
+		_ForgetGoneNode(&fPhysicalAudioOut);
+		if (fPhysicalAudioOut == -1)
+			fMixerConnected = false;
+
 		if (fPhysicalVideoOut == -1) {
 			_FindPhysical(&fPhysicalVideoOut, kMsgTypeVideoOut, false,
 				B_MEDIA_RAW_VIDEO);
@@ -520,6 +527,7 @@ DefaultManager::_RescanThread()
 
 		// The normal time source is searched for after the
 		// Physical Audio Out has been created.
+		_ForgetGoneNode(&fTimeSource);
 		if (fTimeSource == -1)
 			_FindTimeSource();
 
@@ -1023,7 +1031,7 @@ DefaultManager::_ForgetGoneNode(volatile media_node_id* id)
 		return;
 	}
 
-	syslog(LOG_NOTICE, "media_server: default video node %" B_PRId32
+	syslog(LOG_NOTICE, "media_server: default node %" B_PRId32
 		" is gone\n", *id);
 	*id = -1;
 }
