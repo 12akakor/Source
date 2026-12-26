@@ -619,6 +619,15 @@ MediaAddonServer::_ScanAddOnFlavors(BMediaAddOn* addon)
 		free(message);
 	}
 
+	if (!purged) {
+		// The add-on withdrew its last flavor (or refused them all): there is
+		// nothing to register, but the old ones still have to go. The server
+		// ignores the empty flavor.
+		server_register_dormant_node_command message = {};
+		message.purge_id = addonID;
+		SendToServer(SERVER_REGISTER_DORMANT_NODE, &message, sizeof(message));
+	}
+
 	// TODO: we currently pretend that all old flavors have been removed, this
 	// could probably be done in a smarter way
 	BPrivate::media::notifications::FlavorsChanged(addonID, newFlavorCount,
