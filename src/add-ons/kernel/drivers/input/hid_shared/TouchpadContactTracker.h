@@ -33,8 +33,8 @@ struct touchpad_contact {
 
 /*!	Tracks multi-finger touchpad contacts across frames and translates them
 	into Haiku's single-position touchpad_movement events, including anchor
-	switching during click-and-drag, drift correction, clickpad right/middle
-	button emulation, and multi-finger tap clicks.
+	switching during click-and-drag, drift correction, and resting-thumb
+	masking for clickpads while leaving button and tap policies to userspace.
 */
 class TouchpadContactTracker {
 public:
@@ -42,11 +42,11 @@ public:
 
 			void				SetGeometry(uint32 maxX, uint32 maxY,
 									uint32 buttonCount);
+			void				SetContactPressure(uint8 pressure)
+									{ fContactPressure = pressure; }
 
 			bool				HasActiveContacts() const
 									{ return fLastFingerMask != 0; }
-			bool				PendingRelease() const
-									{ return fPendingRelease; }
 			const touchpad_movement& LastMovement() const
 									{ return fLastMovement; }
 
@@ -75,6 +75,7 @@ private:
 			uint32				fMaxX;
 			uint32				fMaxY;
 			uint32				fButtonCount;
+			uint8				fContactPressure;
 
 			// The contacts of the last complete frame, by slot. A contact
 			// keeps its slot while it is on the pad.
@@ -90,17 +91,10 @@ private:
 			touchpad_movement	fQueuedMovement;
 			bool				fHasQueuedMovement;
 
-			// Button emulation, as in i2c_elan.
+			// Clickpad button latch & resting-thumb masking state.
 			uint32				fClickButton;
-			int					fLastCount;
-			int					fContactMaxFingers;
-			bigtime_t			fContactStart;
-			uint32				fTapX;
-			uint32				fTapY;
-			bool				fContactMoved;
 			bool				fContactClicked;
-			bool				fIgnoreContact;
-			bool				fPendingRelease;
+			bool				fMaskExtraFingers;
 };
 
 
