@@ -859,9 +859,17 @@ mmc_block_get_geometry(mmc_disk_driver_info* info, device_geometry* geometry)
 		return B_NOT_SUPPORTED;
 	}
 
-	geometry->bytes_per_sector = 1 << csd.read_bl_len();
+	// A 2 GB card has blocks of 1024 bytes here, just to be able to tell its
+	// size. It is still read and written in blocks of 512 bytes, and its
+	// partition table counts in those.
+	if (csd.read_bl_len() < 9 || csd.read_bl_len() > 11) {
+		ERROR("invalid block length in the CSD\n");
+		return B_BAD_DATA;
+	}
+	geometry->bytes_per_sector = kBlockSize;
 	geometry->sectors_per_track = csd.c_size() + 1;
-	geometry->cylinder_count = 1 << (csd.c_size_mult() + 2);
+	geometry->cylinder_count
+		= 1 << (csd.c_size_mult() + 2 + csd.read_bl_len() - 9);
 	geometry->head_count = 1;
 	geometry->device_type = B_DISK;
 	geometry->removable = true;
