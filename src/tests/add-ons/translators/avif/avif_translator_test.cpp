@@ -13,6 +13,9 @@
 #include <stdlib.h>
 
 #include <Application.h>
+#include <File.h>
+#include <Entry.h>
+#include <String.h>
 #include <Bitmap.h>
 #include <BitmapStream.h>
 #include <DataIO.h>
@@ -220,6 +223,44 @@ main()
 	static const uint8 kClearBlue[4] = { 40, 100, 200, 64 };
 	static const uint8 kDark[4] = { 60, 60, 60, 255 };
 	static const uint8 kLight[4] = { 200, 200, 200, 255 };
+
+	// TEST: settings as the old translator stored them
+	const char* path = "/boot/home/config/settings/AVIFTranslator_Settings";
+	if (!BEntry(path).Exists()) {
+		BMessage old;
+		old.AddBool("/headerOnly", false);
+		old.AddBool("/dataOnly", false);
+		old.AddBool("lossless", false);
+		old.AddInt32("pixfmt", 1);
+		old.AddInt32("quality", 60);
+		old.AddInt32("speed", -1);
+		old.AddInt32("tilesHorizontal", 1);
+		old.AddInt32("tilesVertical", 1);
+		BFile file(path, B_WRITE_ONLY | B_CREATE_FILE);
+		check(old.Flatten(&file) == B_OK, "write old settings");
+		file.Unset();
+
+		translator_id* ids = NULL;
+		int32 count = 0;
+		BTranslatorRoster::Default()->GetAllTranslators(&ids, &count);
+		for (int32 i = 0; i < count; i++) {
+			const char* name;
+			const char* info;
+			int32 version;
+			BTranslatorRoster::Default()->GetTranslatorInfo(ids[i], &name, &info,
+				&version);
+			if (BString(name).FindFirst("AVIF") < 0)
+				continue;
+			BMessage now;
+			BTranslatorRoster::Default()->GetConfigurationMessage(ids[i], &now);
+			int32 speed = now.GetInt32("output speed", -99);
+			int32 quality = now.GetInt32("output quality", -99);
+			printf("  speed %d, quality %d\n", (int)speed, (int)quality);
+			check(speed == 8 && quality == 80, "old settings are not used");
+		}
+		delete[] ids;
+		BEntry(path).Remove();
+	}
 
 	test_image("color", kColor, sizeof(kColor), B_RGB32, kOrange, kBlue);
 	test_image("transparency", kAlpha, sizeof(kAlpha), B_RGBA32, kOrange,

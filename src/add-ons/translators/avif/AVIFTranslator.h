@@ -25,9 +25,10 @@
 #define AVIF_IMAGE_FORMAT	'AVIF'
 
 #define AVIF_SETTING_PIXEL_FORMAT		"pixfmt"
-	// 0 to 100. "quality" was the quantizer, for which less is better.
+	// 0 to 100. "quality" was the quantizer, for which less is better, and
+	// "speed" was stored as -1 with any other setting.
 #define AVIF_SETTING_QUALITY			"output quality"
-#define AVIF_SETTING_SPEED				"speed"
+#define AVIF_SETTING_SPEED				"output speed"
 
 
 #define AVIF_IN_QUALITY 0.90
