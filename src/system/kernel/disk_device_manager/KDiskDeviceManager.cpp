@@ -217,10 +217,13 @@ public:
 			}
 
 			path.UnlockBuffer();
-			if (event->opcode == B_ENTRY_CREATED)
-				KDiskDeviceManager::Default()->CreateDevice(path.Path());
-			else
+			if (event->opcode == B_ENTRY_REMOVED)
 				KDiskDeviceManager::Default()->DeleteDevice(path.Path());
+
+			// Also after a removal: unmounting the volumes takes time, and
+			// another device may have the path by now (a card put in the slot
+			// of the last one), which was taken for the old one until here.
+			KDiskDeviceManager::Default()->CreateDevice(path.Path());
 		}
 
 		delete event;
