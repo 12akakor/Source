@@ -42,6 +42,10 @@
 
 		24 MHz * M / N / OD = TMDS bit clock, / 5 / 2 = pixel clock
 
+	Above 340 MHz (3840x2160 at 50 and 60 Hz) HDMI 2.0 wants a scrambled
+	signal and a TMDS clock of a quarter of the pixel clock. The display is
+	told over the DDC channel.
+
 	Mainline U-Boot sets all of this up. The driver checks that it did, leaves
 	the picture alone until another mode is asked for, and then changes only
 	what depends on the mode. If the setup is not U-Boot's, the open fails and
@@ -56,6 +60,10 @@
 
 	shortcut: no hardware cursor, page flipping or retrace semaphore, add them
 	once the mode change is known to work on real hardware.
+
+	shortcut: the info frame does not name the video format, as with the modes
+	before. HDMI 1.4 wants a vendor info frame for 3840x2160 at 24 - 30 Hz,
+	add it if a display does not take the mode without.
 
 	shortcut: the firmware's choice of HDMI or DVI stays when another display
 	is connected, choose by the EDID once someone uses a DVI display.
@@ -141,6 +149,7 @@
 #define HIU_SIZE					0x1000
 #define HHI_VID_CLK_DIV				(0x59 * 4)
 #define		VID_CLK_DIV_MASK			(0xfu << 24 | 0xff)	// ENCP's input, XD0
+#define		VID_CLK_DIV_1				0u
 #define		VID_CLK_DIV_2				1u
 #define HHI_VID_CLK_CNTL			(0x5f * 4)
 #define		VID_CLK_INPUT_MASK			(7u << 16)	// 0: HDMI PLL's divider
@@ -151,6 +160,10 @@
 #define		VID_PLL_DIV_5				0xa739cu
 			// enabled, a ring of 15 bits holding 111001110011100, figure
 			// III.21.7
+#define HHI_VPU_CLK_CNTL			(0x6f * 4)		// clock tree on page 60
+#define		VPU_CLK_SECOND				(1u << 31)
+#define		VPU_CLK_MASK				0xfffu		// the first half
+#define		VPU_CLK_667_MHZ				0x300u		// fclk_div3, enabled, / 1
 #define HHI_HDMI_CLK_CNTL			(0x73 * 4)
 #define		HDMI_CLK_PIXEL_MASK			(0xfu << 16)
 #define HHI_HDMI_PLL_CNTL			(0xc8 * 4)		// pages 81, 82
@@ -182,6 +195,12 @@
 #define CANVAS_ALIGNMENT			32
 
 // Amlogic's wrapper of the transmitter, page 345
+#define HDMITX_TOP_TMDS_CLK_PTTN_01	0x00a
+#define HDMITX_TOP_TMDS_CLK_PTTN_23	0x00b
+#define		TMDS_CLOCK_10				0x001f001fu	// 5 bits on, 5 off
+#define HDMITX_TOP_TMDS_CLK_PTTN_CNTL 0x00c
+#define		TMDS_CLOCK_LOAD				(1u << 0)
+#define		TMDS_CLOCK_SHIFT			(1u << 1)
 #define HDMITX_TOP_STAT0			0x00e
 #define		TOP_STAT0_CONNECTED			(1u << 0)	// filtered HPD level
 
@@ -190,6 +209,7 @@
 #define		IH_I2CM_DONE				(1u << 1)
 #define		IH_I2CM_ERROR				(1u << 0)
 #define HDMI_FC_INVIDCONF			0x1000
+#define		FC_INVIDCONF_HDCP_KEEPOUT	(1u << 7)
 #define		FC_INVIDCONF_VSYNC_POSITIVE	(1u << 6)
 #define		FC_INVIDCONF_HSYNC_POSITIVE	(1u << 5)
 #define		FC_INVIDCONF_INTERLACED		(1u << 0)
@@ -201,21 +221,32 @@
 #define HDMI_FC_HSYNCINWIDTH0		0x100a
 #define HDMI_FC_VSYNCINDELAY		0x100c
 #define HDMI_FC_VSYNCINWIDTH		0x100d
+#define HDMI_FC_SCRAMBLER_CTRL		0x10e1	// looked up in Linux's dw-hdmi.h
 #define HDMI_MC_SWRSTZ				0x4002
 #define		MC_SWRSTZ_TMDS				(1u << 1)	// active low
 #define HDMI_I2CM_SLAVE				0x7e00
 #define HDMI_I2CM_ADDRESS			0x7e01
+#define HDMI_I2CM_DATAO				0x7e02
 #define HDMI_I2CM_DATAI				0x7e03
 #define HDMI_I2CM_OPERATION			0x7e04
+#define		I2CM_OPERATION_WRITE		(1u << 4)
 #define		I2CM_OPERATION_READ			(1u << 0)
 #define HDMI_I2CM_DIV				0x7e07
 #define		I2CM_DIV_FAST_MODE			(1u << 3)
 #define HDMI_I2CM_SOFTRSTZ			0x7e09
 #define HDMI_I2CM_SS_SCL_HCNT0		0x7e0c
 #define HDMI_I2CM_SS_SCL_LCNT0		0x7e0e
-#define DDC_ADDRESS					0x50
+#define EDID_ADDRESS				0x50
+
+// The display's status and control registers of HDMI 2.0
+#define SCDC_ADDRESS				0x54
+#define SCDC_TMDS_CONFIG			0x20
+#define		SCDC_CLOCK_RATIO_40			(1u << 1)
+#define		SCDC_SCRAMBLING				(1u << 0)
 
 #define EDID_BLOCK_SIZE				128
+#define MAX_PLAIN_CLOCK				340000	// kHz, not scrambled
+#define MAX_SCRAMBLED_CLOCK			594000	// kHz
 
 
 struct frame_buffer {
@@ -239,6 +270,8 @@ struct display_info {
 	bool				outputOn;
 	bool				hotplugLevel;	// the last sample
 	bool				connected;		// two samples in a row agreed
+	bool				scrambling;		// and the display has confirmed it
+	uint32				maxPixelClock;
 	uint32				edidLength;
 	uint8				edid[2 * EDID_BLOCK_SIZE];
 };
@@ -303,8 +336,8 @@ dwc_write16(uint32 reg, uint32 value)
 //	#pragma mark - EDID
 
 
-static status_t
-read_edid_block(uint32 block, uint8* data)
+static void
+start_ddc(uint8 address)
 {
 	dwc_write(HDMI_I2CM_SOFTRSTZ, 0);
 	// U-Boot's numbers for 100 kHz, the reset may have cleared them
@@ -313,26 +346,41 @@ read_edid_block(uint32 block, uint8* data)
 	dwc_write(HDMI_I2CM_SS_SCL_HCNT0, 0x67);
 	dwc_write(HDMI_I2CM_SS_SCL_LCNT0, 0x78);
 	dwc_write(HDMI_IH_I2CM_STAT0, IH_I2CM_DONE | IH_I2CM_ERROR);
-	dwc_write(HDMI_I2CM_SLAVE, DDC_ADDRESS);
+	dwc_write(HDMI_I2CM_SLAVE, address);
+}
 
+
+/*!	Reads or writes one byte, of the data registers. */
+static status_t
+transfer_ddc(uint8 offset, uint32 operation)
+{
+	dwc_write(HDMI_I2CM_ADDRESS, offset);
+	dwc_write(HDMI_I2CM_OPERATION, operation);
+
+	// about 0.4 ms at 100 kHz
+	bigtime_t deadline = system_time() + 10000;
+	uint32 status;
+	while (((status = dwc_read(HDMI_IH_I2CM_STAT0))
+			& (IH_I2CM_DONE | IH_I2CM_ERROR)) == 0) {
+		if (system_time() > deadline)
+			return B_TIMED_OUT;
+		snooze(100);
+	}
+	dwc_write(HDMI_IH_I2CM_STAT0, status);
+	return (status & IH_I2CM_ERROR) != 0 ? B_IO_ERROR : B_OK;
+}
+
+
+static status_t
+read_edid_block(uint32 block, uint8* data)
+{
+	start_ddc(EDID_ADDRESS);
 	uint8 sum = 0;
 	for (uint32 i = 0; i < EDID_BLOCK_SIZE; i++) {
-		dwc_write(HDMI_I2CM_ADDRESS, block * EDID_BLOCK_SIZE + i);
-		dwc_write(HDMI_I2CM_OPERATION, I2CM_OPERATION_READ);
-
-		// about 0.4 ms at 100 kHz
-		bigtime_t deadline = system_time() + 10000;
-		uint32 status;
-		while (((status = dwc_read(HDMI_IH_I2CM_STAT0))
-				& (IH_I2CM_DONE | IH_I2CM_ERROR)) == 0) {
-			if (system_time() > deadline)
-				return B_TIMED_OUT;
-			snooze(100);
-		}
-		dwc_write(HDMI_IH_I2CM_STAT0, status);
-		if ((status & IH_I2CM_ERROR) != 0)
-			return B_IO_ERROR;
-
+		status_t status = transfer_ddc(block * EDID_BLOCK_SIZE + i,
+			I2CM_OPERATION_READ);
+		if (status != B_OK)
+			return status;
 		data[i] = dwc_read(HDMI_I2CM_DATAI);
 		sum += data[i];
 	}
@@ -364,6 +412,53 @@ read_edid(uint8* edid)
 }
 
 
+/*!	The highest pixel clock (kHz) for the display with the EDID. Displays for
+	HDMI 2.0 have an "HDMI Forum" block with their limit in units of 5 MHz and
+	bit 7 of the byte after it for the registers that turn scrambling on.
+*/
+static uint32
+get_max_pixel_clock(const display_info& info)
+{
+	// The video processor has to be faster than the pixels. U-Boot sets it to
+	// 667 MHz.
+	uint32 clock = read32(info.hiu + HHI_VPU_CLK_CNTL);
+	if ((clock & VPU_CLK_SECOND) != 0)
+		clock >>= 16;
+	if ((clock & VPU_CLK_MASK) != VPU_CLK_667_MHZ)
+		return MESON_DISPLAY_MAX_CLOCK;
+
+	const uint8* block = NULL;
+	while ((block = meson_display_next_data_block(info.edid, info.edidLength,
+			block)) != NULL) {
+		if (meson_display_is_vendor_block(block, 0xc45dd8, 6)
+			&& (block[6] & (1 << 7)) != 0) {
+			uint32 limit = min_c(block[5] * 5000, MAX_SCRAMBLED_CLOCK);
+			return max_c(limit, MESON_DISPLAY_MAX_CLOCK);
+		}
+	}
+	return MESON_DISPLAY_MAX_CLOCK;
+}
+
+
+/*!	Tells a display for HDMI 2.0 which signal comes. It forgets it when it is
+	unplugged or turned off.
+*/
+static void
+set_display_scrambling(display_info& info, bool on)
+{
+	uint8 config = on ? SCDC_CLOCK_RATIO_40 | SCDC_SCRAMBLING : 0;
+	start_ddc(SCDC_ADDRESS);
+	dwc_write(HDMI_I2CM_DATAO, config);
+	status_t status = transfer_ddc(SCDC_TMDS_CONFIG, I2CM_OPERATION_WRITE);
+	if (status == B_OK)
+		status = transfer_ddc(SCDC_TMDS_CONFIG, I2CM_OPERATION_READ);
+	info.scrambling = on && status == B_OK
+		&& dwc_read(HDMI_I2CM_DATAI) == config;
+	if (on && !info.scrambling)
+		ERROR("the display does not confirm scrambling\n");
+}
+
+
 //	#pragma mark - mode
 
 
@@ -374,7 +469,9 @@ static status_t
 set_pixel_clock(const display_info& info, uint32 pixelClock)
 {
 	// M is limited to what U-Boot allows, and the dividers are 2 to 16, as
-	// two of 1, 2 or 4 (the third one stays 1).
+	// two of 1, 2 or 4. The third one is only in the way to the encoder. It
+	// takes the place of the last divider when the PLL is not divided, as
+	// that way does not take 6 GHz.
 	uint32 shift = 4;
 	uint32 multiplier;		// with a 10 bit fraction
 	while (true) {
@@ -382,13 +479,14 @@ set_pixel_clock(const display_info& info, uint32 pixelClock)
 			/ CRYSTAL_CLOCK;
 		if (multiplier < 248 * PLL_FRACTION)
 			break;
-		if (--shift == 0)
+		if (shift-- == 0)
 			return B_BAD_VALUE;
 	}
 	if (multiplier < 106 * PLL_FRACTION)
 		return B_BAD_VALUE;
 	uint32 firstShift = min_c(shift, 2);
-	uint32 dividers = (firstShift << 2) | ((shift - firstShift) << 4);
+	uint32 dividers = shift == 0
+		? 1 : (firstShift << 2) | ((shift - firstShift) << 4);
 
 	addr_t hiu = info.hiu;
 	update32(hiu + HHI_VID_PLL_CLK_DIV, VID_PLL_DIV_ENABLE, 0);
@@ -401,6 +499,8 @@ set_pixel_clock(const display_info& info, uint32 pixelClock)
 	update32(hiu + HHI_HDMI_PLL_CNTL2, HDMI_PLL_OD_MASK,
 		dividers << HDMI_PLL_OD_SHIFT);
 	update32(hiu + HHI_HDMI_PLL_CNTL, HDMI_PLL_RESET, 0);
+	update32(hiu + HHI_VID_CLK_DIV, VID_CLK_DIV_MASK,
+		shift == 0 ? VID_CLK_DIV_1 : VID_CLK_DIV_2);
 
 	bigtime_t deadline = system_time() + 10000;
 	bool locked;
@@ -536,11 +636,26 @@ show_buffer(const display_info& info, phys_addr_t physical, uint32 width,
 	delays.
 */
 static void
-start_phy(const display_info& info, uint32 pixelClock)
+start_phy(display_info& info, uint32 pixelClock)
 {
+	// The TMDS clock is a pattern of 40 bits: 10 a period, or all of them.
+	bool scramble = pixelClock > MAX_PLAIN_CLOCK;
+	sTransmitter->write(MESON_HDMITX_TOP, HDMITX_TOP_TMDS_CLK_PTTN_01,
+		scramble ? 0 : TMDS_CLOCK_10);
+	sTransmitter->write(MESON_HDMITX_TOP, HDMITX_TOP_TMDS_CLK_PTTN_23,
+		scramble ? 0x03ff03ff : TMDS_CLOCK_10);
+	sTransmitter->write(MESON_HDMITX_TOP, HDMITX_TOP_TMDS_CLK_PTTN_CNTL,
+		TMDS_CLOCK_LOAD);
+	snooze(20000);
+	sTransmitter->write(MESON_HDMITX_TOP, HDMITX_TOP_TMDS_CLK_PTTN_CNTL,
+		TMDS_CLOCK_SHIFT);
+
 	uint32 levels0 = 0x33604142;
 	uint32 levels3 = 0x0016315b;
-	if (pixelClock >= 297000) {
+	if (pixelClock >= 371250) {
+		levels0 = 0x333d3282;
+		levels3 = 0x2136315b;
+	} else if (pixelClock >= 297000) {
 		levels0 = 0x33303382;
 		levels3 = 0x2036315b;
 	} else if (pixelClock >= 148500) {
@@ -551,6 +666,10 @@ start_phy(const display_info& info, uint32 pixelClock)
 	write32(info.hiu + HHI_HDMI_PHY_CNTL3, levels3);
 
 	snooze(100000);
+	// The signal has to come 1 to 100 ms after this (HDMI 2.0).
+	info.scrambling = false;
+	if (info.maxPixelClock > MAX_PLAIN_CLOCK)
+		set_display_scrambling(info, scramble);
 	for (int32 i = 0; i < 3; i++) {
 		update32(info.hiu + HHI_HDMI_PHY_CNTL1, 0,
 			HDMI_PHY_FIFO_CLOCK_ENABLE | HDMI_PHY_RESET);
@@ -577,9 +696,18 @@ stop_output(const display_info& info)
 
 
 static void
-start_output(const display_info& info, uint32 pixelClock)
+start_output(display_info& info, uint32 pixelClock)
 {
 	start_phy(info, pixelClock);
+
+	bool scramble = pixelClock > MAX_PLAIN_CLOCK;
+	sTransmitter->update(MESON_HDMITX_DWC, HDMI_FC_INVIDCONF,
+		FC_INVIDCONF_HDCP_KEEPOUT, scramble ? FC_INVIDCONF_HDCP_KEEPOUT : 0);
+	if (scramble) {
+		// the scrambler only starts after a reset with the bit above
+		dwc_write(HDMI_MC_SWRSTZ, 0xff & ~MC_SWRSTZ_TMDS);
+	}
+	dwc_write(HDMI_FC_SCRAMBLER_CTRL, scramble ? 1 : 0);
 
 	// The TMDS reset needs the frame composer written again, four times on
 	// some versions (NetBSD's dwhdmi_mc_init()).
@@ -594,7 +722,7 @@ start_output(const display_info& info, uint32 pixelClock)
 	also started if the PLL does not lock, for the caller to try another mode.
 */
 static status_t
-program_mode(const display_info& info, const display_timing& timing,
+program_mode(display_info& info, const display_timing& timing,
 	const frame_buffer& buffer)
 {
 	stop_output(info);
@@ -697,15 +825,17 @@ change_dpms_mode(display_info& info, uint32 mode)
 
 
 /*!	Changes the mode, and turns the output on. If the mode needs a larger
-	buffer, it gets one for the largest mode: after some uptime there may not
-	be enough contiguous memory for yet another. If the mode does not come
-	up, the previous one is set again.
+	buffer, it gets one for 1920x1200 at least: after some uptime there may
+	not be enough contiguous memory for yet another. The 32 MB of 3840x2160
+	are only taken for that mode, as there are boxes with 1 GB. If the mode
+	does not come up, the previous one is set again.
 */
 static status_t
 change_mode(display_info& info, const display_mode& target)
 {
 	const display_timing& timing = target.timing;
-	if (target.space != B_RGB32 || !meson_display_valid_timing(timing)
+	if (target.space != B_RGB32
+		|| !meson_display_valid_timing(timing, info.maxPixelClock)
 		|| target.virtual_width != timing.h_display
 		|| target.virtual_height != timing.v_display) {
 		return B_BAD_VALUE;
@@ -717,13 +847,11 @@ change_mode(display_info& info, const display_mode& target)
 	frame_buffer buffer = info.buffer;
 	bool newBuffer = (size_t)bytesPerRow * timing.v_display > buffer.size;
 	if (newBuffer) {
+		size_t size = (size_t)bytesPerRow * timing.v_display;
 		status_t status = create_buffer(buffer,
-			(size_t)bytes_per_row(MESON_DISPLAY_MAX_WIDTH)
-				* MESON_DISPLAY_MAX_HEIGHT);
-		if (status != B_OK) {
-			status = create_buffer(buffer,
-				(size_t)bytesPerRow * timing.v_display);
-		}
+			max_c(size, (size_t)bytes_per_row(1920) * 1200));
+		if (status != B_OK)
+			status = create_buffer(buffer, size);
 		if (status != B_OK) {
 			ERROR("no frame buffer for %ux%u: %s\n", timing.h_display,
 				timing.v_display, strerror(status));
@@ -766,6 +894,8 @@ set_edid(display_info& info, const uint8* edid, uint32 length)
 	memcpy(info.edid, edid, length);
 	info.sharedInfo->edid_length = length;
 	memcpy(info.sharedInfo->edid, edid, length);
+	info.maxPixelClock = get_max_pixel_clock(info);
+	info.sharedInfo->max_pixel_clock = info.maxPixelClock;
 }
 
 
@@ -781,6 +911,9 @@ read_hotplug_level()
 	keeps running without a display. When one is connected whose EDID
 	differs, the accelerant makes a new mode list, and app_server sets the
 	mode stored for the display or its preferred one.
+
+	A display that was away for less than two samples, or only turned off, has
+	forgotten about the scrambling and shows nothing: start the output again.
 */
 static void
 update_displays(display_info& info)
@@ -788,7 +921,18 @@ update_displays(display_info& info)
 	bool level = read_hotplug_level();
 	bool stable = level == info.hotplugLevel;
 	info.hotplugLevel = level;
-	if (!info.outputOn || !stable || level == info.connected)
+	if (!info.outputOn)
+		return;
+	if (level && info.scrambling) {
+		start_ddc(SCDC_ADDRESS);
+		if (transfer_ddc(SCDC_TMDS_CONFIG, I2CM_OPERATION_READ) == B_OK
+			&& (dwc_read(HDMI_I2CM_DATAI) & SCDC_SCRAMBLING) == 0) {
+			INFO("the display lost the signal\n");
+			stop_output(info);
+			start_output(info, info.currentMode.timing.pixel_clock);
+		}
+	}
+	if (!stable || level == info.connected)
 		return;
 	info.connected = level;
 	INFO("display %s\n", level ? "connected" : "disconnected");
@@ -846,7 +990,8 @@ check_firmware_setup(const display_info& info,
 		&& (clock & VID_CLK_INPUT_MASK) == 0
 		&& (hdmiClock & HDMI_CLK_PIXEL_MASK) == 0
 		&& boot.width == timing.h_display && boot.height == timing.v_display
-		&& boot.depth == 32 && meson_display_valid_timing(timing)) {
+		&& boot.depth == 32 && meson_display_valid_timing(timing,
+			MESON_DISPLAY_MAX_CLOCK)) {
 		return true;
 	}
 
