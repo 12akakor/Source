@@ -35,6 +35,17 @@ done
 	echo '<rect width="99" height="99"/>'
 	for i in $(seq 5000); do echo '</g>'; done
 	echo '</svg>'; } > deep.svg
+# 6,000 different characters are drawn, 80,000 are refused, both in a short time
+for f in chars.svg manychars.svg; do
+	start=$(date +%s)
+	timeout -s KILL 240 translate $f "$work/$f.png" PNG > "$work/log" 2>&1
+	rc=$?
+	took=$(($(date +%s) - start))
+	echo "  $f: exit $rc after $took s"
+	want=0; [ $f = manychars.svg ] && want=255
+	[ $rc = $want -a $took -le 60 ] && pass "$f" || bad "$f"
+done
+
 for f in deep.svg bomb.svg blur.svg; do
 	timeout -s KILL 60 translate $f "$work/$f.png" PNG > "$work/log" 2>&1
 	rc=$?
