@@ -142,7 +142,14 @@ public:
 	void		SetUpLowEnergy(int32 step, int32 attempt);
 	void		LowEnergyStepTimedOut(int32 step, int32 attempt);
 	status_t	IssueRawCommand(const void* command, size_t size);
-		// for the LE manager
+		// for the LE manager, as the rest here: called with the server's
+		// devices lock held
+	void		LowEnergyDeviceFound(const bdaddr_t& address,
+					uint32 deviceClass, const char* name, int8 rssi);
+	void		LowEnergyLinkUp(const bdaddr_t& address, uint16 handle,
+					bool paired);
+	void		LowEnergyConnectFailed(const bdaddr_t& address,
+				bool keyRefused);
 	void SetConnEncryption(uint16 handle, bool encryption_enabled);
 	void Authenticate(uint16 handle, bool answerKeyRequest = false);
 

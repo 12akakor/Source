@@ -79,6 +79,9 @@ LEManager::LEManager()
 	fProgramWaitingHid(-1),
 	fProgramWaitGeneration(0),
 	fControllers(2),
+	fSeen(16),
+	fSearchingHid(-1),
+	fSearchEnd(-1),
 	fQuestions(2),
 	fNextQuestion(1)
 {
@@ -110,7 +113,8 @@ LEManager::Start()
 	fBonds.Load();
 
 	fConnected = create_sem(0, "le connection");
-	if (fConnected < 0 || pipe(fWakeUp) != 0)
+	fSearchEnd = create_sem(0, "le search end");
+	if (fConnected < 0 || fSearchEnd < 0 || pipe(fWakeUp) != 0)
 		return B_NO_MEMORY;
 
 	fATTSocket = BindFixedChannel(L2CAP_CID_ATT);
@@ -187,6 +191,8 @@ LEManager::Stop()
 		release_sem(fQuestions.ItemAt(i)->answered);
 	if (fConnected >= 0)
 		release_sem(fConnected);
+	if (fSearchEnd >= 0)
+		release_sem(fSearchEnd);
 	fLock.Unlock();
 
 	// what they wait for is bounded (the SMP timeout, the encryption
@@ -226,6 +232,9 @@ LEManager::Stop()
 	if (fConnected >= 0)
 		delete_sem(fConnected);
 	fConnected = -1;
+	if (fSearchEnd >= 0)
+		delete_sem(fSearchEnd);
+	fSearchEnd = -1;
 	fStopped = true;
 	return true;
 }
@@ -350,6 +359,9 @@ LEManager::HandleEvent(hci_id hid, const struct hci_event_header* event)
 			if (length < 4)
 				break;
 			uint16 opcode = data[2] | data[3] << 8;
+			if (opcode == PACK_OPCODE(OGF_LINK_CONTROL, OCF_INQUIRY)
+				&& data[0] != BT_OK)
+				_EndSearch(hid);
 			BAutolock locker(fLock);
 			if (opcode == PACK_OPCODE(OGF_LE_CONTROL, OCF_LE_CREATE_CONN)) {
 				if (data[0] == BT_OK) {
@@ -388,6 +400,10 @@ LEManager::HandleEvent(hci_id hid, const struct hci_event_header* event)
 			break;
 		}
 
+		case HCI_EVENT_INQUIRY_COMPLETE:
+			_EndSearch(hid);
+			break;
+
 		case HCI_EVENT_LE_META:
 			if (length < 1)
 				break;
@@ -397,6 +413,9 @@ LEManager::HandleEvent(hci_id hid, const struct hci_event_header* event)
 					_LinkUp(hid, data + 1,
 						data[0] == HCI_LE_SUBEVENT_ENHANCED_CONN_COMPLETE);
 				}
+			} else if (data[0] == HCI_LE_SUBEVENT_ADVERTISING_REPORT
+				&& length >= 2) {
+				_AdvertisingReport(hid, data + 1, length - 1);
 			} else if (data[0] == 0x03 && length >= 10) {
 				// LE Connection Update Complete: what the device asked for
 				// shares the air with Wi-Fi (coexistence)
@@ -653,7 +672,7 @@ LEManager::_StartAutoConnect(hci_id hid)
 			return;
 		for (int32 i = 0; i < fBonds.Count(); i++) {
 			LEBond* bond = new(std::nothrow) LEBond;
-			if (bond == NULL || !fBonds.BondAt(i, *bond)) {
+			if (bond == NULL || !fBonds.BondAt(i, *bond) || bond->refused) {
 				delete bond;
 				continue;
 			}
@@ -912,8 +931,8 @@ LEManager::BeforeProgramCommand(hci_id hid, const uint8* command,
 
 
 /*!	After a program's \a command went out (\a sent): its scan ended, or
-	its command could not be sent. Its connection ends with LE Connection
-	Complete (_LinkUp()).
+	its command could not be sent, or its inquiry starts or ends. Its
+	connection ends with LE Connection Complete (_LinkUp()).
 */
 void
 LEManager::AfterProgramCommand(hci_id hid, const uint8* command, size_t size,
@@ -924,6 +943,12 @@ LEManager::AfterProgramCommand(hci_id hid, const uint8* command, size_t size,
 	uint16 opcode = command[0] | command[1] << 8;
 	const uint8* parameters = command + HCI_COMMAND_HDR_SIZE;
 	size_t length = size - HCI_COMMAND_HDR_SIZE;
+
+	// a program looks for BR/EDR devices: the LE ones are found with them
+	if (opcode == PACK_OPCODE(OGF_LINK_CONTROL, OCF_INQUIRY) && sent == B_OK)
+		_StartSearch(hid);
+	else if (opcode == PACK_OPCODE(OGF_LINK_CONTROL, OCF_INQUIRY_CANCEL))
+		_EndSearch(hid);
 
 	bool resume = false;
 	{

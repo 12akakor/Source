@@ -97,6 +97,7 @@ LEManager::_RunLink(LELink* link, const BMessenger* listener,
 		if (listener != NULL)
 			listener->SendMessage(result, (BHandler*)NULL, kListenerTimeout);
 	}
+	_TellConnected(link, bonded ? bond.address : link->address);
 
 	// the input reports, as they come; the ATT client answers what the
 	// device asks meanwhile

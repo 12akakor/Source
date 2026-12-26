@@ -202,6 +202,7 @@ LEManager::_Pair(BMessage* request)
 		result.AddInt32("status", status);
 		result.AddString("detail", "No connection to the device.");
 		listener.SendMessage(&result, (BHandler*)NULL, kListenerTimeout);
+		_TellFailed(hid, address);
 		return status;
 	}
 
@@ -269,6 +270,7 @@ LEManager::_Pair(BMessage* request)
 		_Command(hid, PACK_OPCODE(OGF_LINK_CONTROL, OCF_DISCONNECT),
 			disconnect, sizeof(disconnect));
 		listener.SendMessage(&result, (BHandler*)NULL, kListenerTimeout);
+		_TellFailed(hid, address);
 		_Release(link);
 		return status;
 	}
@@ -346,8 +348,10 @@ LEManager::_Secure(LELink* link, const LESMPResult& outcome, bool& _bonded)
 			|| (outcome.responderKeys & LE_SMP_KEY_ENCRYPTION) != 0)) {
 		_bonded = fBonds.Put(bond) == B_OK;
 		// it comes back on its own from now on
-		if (_bonded)
+		if (_bonded) {
+			link->paired = true;
 			_RefreshAutoConnect(link->hid);
+		}
 	}
 	SMPClearSecret(bond.ltk, sizeof(bond.ltk));
 	SMPClearSecret(bond.irk, sizeof(bond.irk));
@@ -443,6 +447,16 @@ LEManager::_Connect(hci_id hid, const bdaddr_t& address, uint8 type,
 		fConnectStatus = kNoStatus;
 		while (acquire_sem_etc(fConnected, 1, B_RELATIVE_TIMEOUT, 0) == B_OK)
 			;
+	}
+	// the preferences pair right after a search: its scan has to be over
+	_EndSearch(hid);
+	for (int32 i = 0; i < 40; i++) {
+		fLock.Lock();
+		bool searching = fSearchingHid == hid;
+		fLock.Unlock();
+		if (!searching)
+			break;
+		snooze(50000);
 	}
 	_PauseAutoConnect(hid);
 	{

@@ -38,6 +38,9 @@ struct LEBond {
 			bool				secureConnections;
 			bool				authenticated;
 				// paired with MITM protection
+			bool				refused;
+				// the device has lost its key: it is not reconnected until
+				// the user asks for it. Not saved.
 
 			BMessage			services;
 				// what is known of the device's GATT services, so that a
@@ -62,9 +65,13 @@ public:
 			// under it, under its identity, or resolved with its IRK
 			bool				Find(const bdaddr_t& address, uint8 type,
 									LEBond& _bond) const;
+			bool				Has(const bdaddr_t& address) const;
+				// the address it was paired with
 			status_t			Put(const LEBond& bond);
 			status_t			SetServices(const bdaddr_t& address,
 									const BMessage& services);
+			void				SetRefused(const bdaddr_t& address,
+									bool refused);
 			status_t			Remove(const bdaddr_t& address);
 
 			int32				Count() const;

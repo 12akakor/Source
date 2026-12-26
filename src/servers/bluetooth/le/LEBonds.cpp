@@ -41,7 +41,8 @@ LEBond::LEBond()
 	ediv(0),
 	keySize(0),
 	secureConnections(false),
-	authenticated(false)
+	authenticated(false),
+	refused(false)
 {
 	memset(&address, 0, sizeof(address));
 	memset(&identity, 0, sizeof(identity));
@@ -187,6 +188,14 @@ LEBonds::Find(const bdaddr_t& address, uint8 type, LEBond& _bond) const
 }
 
 
+bool
+LEBonds::Has(const bdaddr_t& address) const
+{
+	BAutolock locker(fLock);
+	return _IndexOf(address) >= 0;
+}
+
+
 status_t
 LEBonds::Put(const LEBond& bond)
 {
@@ -224,6 +233,16 @@ LEBonds::SetServices(const bdaddr_t& address, const BMessage& services)
 		_Archive(bonds);
 	}
 	return _Write(bonds);
+}
+
+
+void
+LEBonds::SetRefused(const bdaddr_t& address, bool refused)
+{
+	BAutolock locker(fLock);
+	int32 index = _IndexOf(address);
+	if (index >= 0)
+		fBonds.ItemAt(index)->refused = refused;
 }
 
 

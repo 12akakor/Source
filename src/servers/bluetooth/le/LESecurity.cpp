@@ -106,7 +106,8 @@ LEManager::_Serve(LELink* link, bool asked)
 
 /*!	Encrypts the link with the key of its bond, if it has one
 	(B_ENTRY_NOT_FOUND if not). A device that lost the bond answers with
-	"PIN or Key Missing": the bond is kept, the user may pair again.
+	"PIN or Key Missing": the bond is kept, the user may pair again. Until
+	then it is left alone, as it may be waiting for another computer.
 */
 status_t
 LEManager::_SecureWithBond(LELink* link)
@@ -119,6 +120,11 @@ LEManager::_SecureWithBond(LELink* link)
 		LEAddressString(link->address.b, address));
 	status_t status = _Encrypt(link, bond.ltk, bond.ediv, bond.rand);
 	SMPClearSecret(bond.ltk, sizeof(bond.ltk));
+	if (status == B_PERMISSION_DENIED
+		&& link->encryptStatus == BT_PIN_OR_KEY_MISSING) {
+		fBonds.SetRefused(bond.address, true);
+		_TellFailed(link->hid, bond.address, true);
+	}
 	return status;
 }
 

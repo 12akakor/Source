@@ -77,6 +77,9 @@ struct LELink {
 			bool				asked;
 				// a Security Request of the device was taken up
 
+			bool				paired;
+				// a bond was made on it
+
 			bool				gone;
 			uint8				reason;
 			bool				encrypting;
@@ -98,6 +101,7 @@ LELink::LELink()
 	role(0),
 	served(false),
 	asked(false),
+	paired(false),
 	gone(false),
 	reason(0),
 	encrypting(false),

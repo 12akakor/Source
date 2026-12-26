@@ -238,7 +238,7 @@ LocalDeviceImpl::_AttachStores(const bdaddr_t& address)
 
 	for (int32 i = 0; i < fDevices->CountRecords(); i++) {
 		DeviceRecord record;
-		if (!fDevices->RecordAt(i, record) || !fBonds->IsBonded(record.address)
+		if (!fDevices->RecordAt(i, record) || !IsBonded(record.address)
 			|| RemoteDeviceByAddr(record.address) != NULL) {
 			continue;
 		}
@@ -314,7 +314,9 @@ LocalDeviceImpl::_RememberDevice(ServerRemoteDevice* rd)
 bool
 LocalDeviceImpl::IsBonded(const bdaddr_t& address) const
 {
-	return fBonds != NULL && fBonds->IsBonded(address);
+	return (fBonds != NULL && fBonds->IsBonded(address))
+		|| (LEManager::Default() != NULL
+			&& LEManager::Default()->IsBonded(address));
 }
 
 
@@ -376,6 +378,8 @@ LocalDeviceImpl::RemoveRemoteDevice(ServerRemoteDevice* rd)
 	}
 	if (fBonds != NULL)
 		fBonds->Remove(rd->bdaddr);
+	if (LEManager::Default() != NULL)
+		LEManager::Default()->Forget(GetID(), rd->bdaddr);
 }
 
 
@@ -1888,6 +1892,10 @@ LocalDeviceImpl::CreateConnection(BMessage* message)
 
 	AddRemoteDevice(rdConn);
 
+	if (LEManager::Default() != NULL
+		&& LEManager::Default()->Connect(GetID(), *bdaddr))
+		return;
+
 	BluetoothCommand<typed_command(hci_cp_create_conn)>
 		command(OGF_LINK_CONTROL, OCF_CREATE_CONN);
 
@@ -1932,6 +1940,10 @@ LocalDeviceImpl::CancelConnection(BMessage* message)
 
 	TRACE_BT("LocalDeviceImpl: Cancel Connection to %s...\n",
 		bdaddrUtils::ToString(*bdaddr).String());
+
+	if (LEManager::Default() != NULL
+		&& LEManager::Default()->CancelConnect(GetID(), *bdaddr))
+		return;
 
 	BluetoothCommand<typed_command(hci_cp_create_conn_cancel)> command(OGF_LINK_CONTROL,
 		OCF_CREATE_CONN_CANCEL);
@@ -2437,6 +2449,94 @@ status_t
 LocalDeviceImpl::IssueRawCommand(const void* command, size_t size)
 {
 	return fHCIDelegate->IssueCommand((raw_command)command, size);
+}
+
+
+/*!	The LE scan that goes with an inquiry found \a address: the program that
+	asked for the inquiry hears of it like of the others.
+*/
+void
+LocalDeviceImpl::LowEnergyDeviceFound(const bdaddr_t& address,
+	uint32 deviceClass, const char* name, int8 rssi)
+{
+	BMessage* request = FindPetition(HCI_EVENT_INQUIRY_RESULT);
+	if (request == NULL)
+		return;
+
+	const uint8 record[3] = { (uint8)deviceClass, (uint8)(deviceClass >> 8),
+		(uint8)(deviceClass >> 16) };
+	BMessage reply(BT_MSG_INQUIRY_DEVICE);
+	reply.AddUInt8("count", 1);
+	reply.AddData("bdaddr", B_ANY_TYPE, &address, sizeof(bdaddr_t));
+	reply.AddData("dev_class", B_ANY_TYPE, record, sizeof(record));
+	reply.AddInt8("rssi", rssi);
+	if (name[0] != '\0') {
+		reply.AddString("friendly_name", name);
+		reply.AddBool("friendly_name_is_complete", true);
+			// there is no other: a name request goes to BR/EDR devices
+	}
+	request->SendReply(&reply);
+}
+
+
+/*!	The LE link \a handle to \a address is secured and in use, \a paired
+	just now or before. From here on it is a connected device like the
+	others: DisconnectionComplete() tells when it goes.
+*/
+void
+LocalDeviceImpl::LowEnergyLinkUp(const bdaddr_t& address, uint16 handle,
+	bool paired)
+{
+	ServerRemoteDevice* rd = RemoteDeviceByAddr(address);
+	if (rd == NULL) {
+		rd = new(std::nothrow) ServerRemoteDevice();
+		if (rd == NULL)
+			return;
+		rd->bdaddr = address;
+		AddRemoteDevice(rd);
+	}
+
+	_LinkUp(rd, handle);
+	rd->encryption_enabled = 1;
+	rd->keySizeChecked = true;
+	rd->announced = true;
+	Notifications::Connected(rd);
+	_RememberDevice(rd);
+
+	BluetoothServer* server = (BluetoothServer*)be_app;
+	BMessage notice(BT_MSG_CONN_COMPLETED);
+	notice.AddUInt8("status", BT_OK);
+	notice.AddData("bdaddr", B_ANY_TYPE, &address, sizeof(bdaddr_t));
+	server->NotifyWatchers(&notice);
+	if (paired && fBonds != NULL)
+		server->BondChanged(fBonds->Adapter(), address, BondStore::kBondAdded);
+}
+
+
+/*!	The LE device \a address could not be connected or paired, or the user
+	gave up on it. As in ConnectionComplete(), one never paired goes again.
+	\a keyRefused: it was paired, but no longer knows this computer.
+*/
+void
+LocalDeviceImpl::LowEnergyConnectFailed(const bdaddr_t& address,
+	bool keyRefused)
+{
+	ServerRemoteDevice* rd = RemoteDeviceByAddr(address);
+	if (rd == NULL)
+		return;
+
+	BMessage notice(BT_MSG_CONN_FAILED);
+	notice.AddUInt8("status", BT_ERROR);
+	notice.AddData("bdaddr", B_ANY_TYPE, &address, sizeof(bdaddr_t));
+	if (IsBonded(address)) {
+		_LinkDown(rd);
+		if (keyRefused)
+			Notifications::KeyRefused(rd);
+	} else {
+		Notifications::Paired(rd, false);
+		RemoveRemoteDevice(rd);
+	}
+	((BluetoothServer*)be_app)->NotifyWatchers(&notice);
 }
 
 

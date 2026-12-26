@@ -644,7 +644,7 @@ void BluetoothServer::MessageReceived(BMessage* message)
 				BondRecord bond;
 				bool bonded = local->Bonds() != NULL
 					&& local->Bonds()->GetBond(rd->bdaddr, bond);
-				reply.AddBool("paired", bonded);
+				reply.AddBool("paired", local->IsBonded(rd->bdaddr));
 				reply.AddUInt8("key type",
 					bonded ? bond.keyType : kLinkKeyUnknown);
 				for (uint8 k = 0; k < rd->serviceClassCount; k++)

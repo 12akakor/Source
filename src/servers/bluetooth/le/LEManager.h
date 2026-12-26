@@ -17,6 +17,7 @@
 #include <bluetooth/HCI/btHCI.h>
 #include <bluetooth/HCI/btHCI_event.h>
 
+#include "LEAdvertising.h"
 #include "LEBonds.h"
 
 
@@ -82,6 +83,12 @@ public:
 				// takes the (detached) request
 			void				ConfirmationReply(int32 id, bool accept);
 				// the answer to the question id (Confirm())
+			bool				IsBonded(const bdaddr_t& address) const;
+			bool				Connect(hci_id hid, const bdaddr_t& address);
+			bool				CancelConnect(hci_id hid,
+									const bdaddr_t& address);
+				// false: not an LE device
+			void				Forget(hci_id hid, const bdaddr_t& address);
 
 	// for the workers
 			bool				Confirm(hci_id hid, const bdaddr_t& address,
@@ -95,6 +102,18 @@ private:
 			void				_Unserved(LELink* link, uint16 cid,
 									const uint8* pdu, size_t length);
 			void				_WakeUp();
+
+	static	status_t			_SearchThread(void* data);
+			void				_StartSearch(hci_id hid);
+			void				_EndSearch(hci_id hid);
+			void				_Search();
+			void				_AdvertisingReport(hci_id hid,
+									const uint8* data, size_t length);
+			void				_TellConnected(LELink* link,
+									const bdaddr_t& address);
+			void				_TellFailed(hci_id hid,
+									const bdaddr_t& address,
+									bool keyRefused = false);
 
 	static	status_t			_PairThread(void* data);
 	static	status_t			_ServeThread(void* data);
@@ -185,6 +204,20 @@ private:
 				bool			addressKnown;
 			};
 			BObjectList<Controller> fControllers;
+
+			// a device the search heard
+			struct Seen {
+				bdaddr_t		address;
+				uint8			addressType;
+				bool			connectable;
+				bool			told;
+				LEAdvertisingData data;
+			};
+			Seen*				_FindSeen(const bdaddr_t& address);
+			BObjectList<Seen, true> fSeen;
+			hci_id				fSearchingHid;
+				// a search runs there, or -1
+			sem_id				fSearchEnd;
 
 			// a question to the user, answered by its window
 			struct Question {

@@ -49,6 +49,7 @@ Application bluetooth_server
 	LEPairing.cpp
 	LESMPChannel.cpp
 	LESMPInitiator.cpp
+	LESearch.cpp
 	LESecureConnectionsCrypto.cpp
 	LESecurity.cpp
 	: be media network libbluetooth.so localestub
