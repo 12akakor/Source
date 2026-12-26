@@ -392,7 +392,10 @@ Inode::Inode(Volume* volume, ino_t id)
 	fAttributes(NULL),
 	fCache(NULL),
 	fMap(NULL),
-	fCreatedInTransaction(false)
+	fCreatedInTransaction(false),
+	fOpenCount(0),
+	fDataWritten(0),
+	fDataSynced(0)
 {
 	PRINT(("Inode::Inode(volume = %p, id = %" B_PRIdINO ") @ %p\n",
 		volume, id, this));
@@ -401,8 +404,9 @@ Inode::Inode(Volume* volume, ino_t id)
 	rw_lock_init(&fGapLock, "bfs inode gap");
 	recursive_lock_init(&fSmallDataLock, "bfs inode small data");
 
+	memset(&fNode, 0, sizeof(fNode));
 	if (UpdateNodeFromDisk() != B_OK) {
-		// TODO: the error code gets eaten
+		// TODO: the error code gets eaten; InitCheck() notices the empty node
 		return;
 	}
 
@@ -428,7 +432,10 @@ Inode::Inode(Volume* volume, Transaction& transaction, ino_t id, mode_t mode,
 	fAttributes(NULL),
 	fCache(NULL),
 	fMap(NULL),
-	fCreatedInTransaction(false)
+	fCreatedInTransaction(false),
+	fOpenCount(0),
+	fDataWritten(0),
+	fDataSynced(0)
 {
 	PRINT(("Inode::Inode(volume = %p, transaction = %p, id = %" B_PRIdINO
 		") @ %p\n", volume, &transaction, id, this));
@@ -487,7 +494,14 @@ Inode::InitCheck(bool checkNode) const
 {
 	// test inode magic and flags
 	if (checkNode) {
-		status_t status = Node().InitCheck(fVolume);
+		// Check the inode in its block: fNode does not have the small_data
+		// section. It is empty if the constructor could not read the block.
+		NodeGetter node(fVolume);
+		status_t status = B_BAD_DATA;
+		if (Node().Magic1() == INODE_MAGIC1)
+			status = node.SetTo(this);
+		if (status == B_OK)
+			status = node.Node()->InitCheck(fVolume);
 		if (status == B_BUSY)
 			return B_BUSY;
 
@@ -1029,6 +1043,9 @@ Inode::FindSmallData(const bfs_inode* node, const char* name) const
 
 /*!	Returns a pointer to the node's name if present in the small data
 	section, NULL otherwise.
+	A name that is not terminated is treated as missing: such an inode must
+	still be accessible, so that checkfs can restore its name from the parent
+	directory.
 	You need to hold the fSmallDataLock when you call this method
 */
 const char*
@@ -1039,8 +1056,11 @@ Inode::Name(const bfs_inode* node) const
 	small_data* smallData = NULL;
 	while (_GetNextSmallData((bfs_inode*)node, &smallData) == B_OK) {
 		if (*smallData->Name() == FILE_NAME_NAME
-			&& smallData->NameSize() == FILE_NAME_NAME_LENGTH)
+			&& smallData->NameSize() == FILE_NAME_NAME_LENGTH) {
+			if (smallData->Data()[smallData->DataSize()] != '\0')
+				return NULL;
 			return (const char*)smallData->Data();
+		}
 	}
 	return NULL;
 }
@@ -1851,6 +1871,28 @@ Inode::WriteAt(Transaction& transaction, off_t pos, const uint8* buffer,
 	if (status != B_OK)
 		RETURN_ERROR(status);
 	return B_OK;
+}
+
+
+/*!	Writes at the end of the file (O_APPEND). Holding fGapLock exclusively
+	from reading the size to the end of the write keeps another write from
+	growing the file in between: two appending writers would otherwise both
+	write at the same old end (POSIX.1-2017 XSH write(): no modification
+	between moving to the end and writing). WriteAt() takes fGapLock again,
+	which its write holder may do.
+*/
+status_t
+Inode::Append(Transaction& transaction, const uint8* buffer, size_t* _length)
+{
+	WriteLocker gapLocker(fGapLock);
+
+	off_t pos;
+	{
+		InodeReadLocker locker(this);
+		pos = Size();
+	}
+
+	return WriteAt(transaction, pos, buffer, _length);
 }
 
 
@@ -2673,6 +2715,22 @@ sync_block_run(Volume* volume, block_run run)
 		RETURN_ERROR(B_BAD_DATA);
 
 	return block_cache_sync_etc(volume->BlockCache(), block, run.Length());
+}
+
+
+/*!	Marks the data written up to generation \a written (see DataWritten()) as
+	being on disk. Never goes back, if a later fsync() was faster.
+*/
+void
+Inode::SetDataSynced(int32 written)
+{
+	while (true) {
+		int32 synced = atomic_get(&fDataSynced);
+		if ((int32)((uint32)written - (uint32)synced) <= 0)
+			return;
+		if (atomic_test_and_set(&fDataSynced, written, synced) == synced)
+			return;
+	}
 }
 
 
