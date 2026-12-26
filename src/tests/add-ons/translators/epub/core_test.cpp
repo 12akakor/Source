@@ -8,11 +8,10 @@
 // argument, it writes one of them there, to test the add-on with.
 
 #include "EPUBCore.h"
+#include "ZipWriter.h"
 
 #include <stdio.h>
 #include <string.h>
-
-#include <zlib.h>
 
 
 using std::string;
@@ -31,86 +30,12 @@ Check(bool condition, const char* what)
 }
 
 
-class Archive {
-public:
-	Archive()
-		:
-		fCount(0)
-	{
-	}
-
-	void Add(const char* name, const string& contents, bool deflated = true)
-	{
-		string stored(contents);
-		if (deflated) {
-			stored.resize(contents.size() + contents.size() / 100 + 100);
-			z_stream stream;
-			memset(&stream, 0, sizeof(stream));
-			deflateInit2(&stream, 9, Z_DEFLATED, -MAX_WBITS, 8,
-				Z_DEFAULT_STRATEGY);
-			stream.next_in = (Bytef*)contents.data();
-			stream.avail_in = contents.size();
-			stream.next_out = (Bytef*)&stored[0];
-			stream.avail_out = stored.size();
-			deflate(&stream, Z_FINISH);
-			stored.resize(stream.total_out);
-			deflateEnd(&stream);
-		}
-		Add(name, contents, stored, deflated);
-	}
-
-	void Add(const char* name, const string& contents, const string& stored,
-		bool deflated = true)
-	{
-		string fields;
-		Append(fields, 20, 2);
-		Append(fields, 0, 2);
-		Append(fields, deflated ? 8 : 0, 2);
-		Append(fields, 0, 4);
-		Append(fields, crc32(0, (const Bytef*)contents.data(),
-			contents.size()), 4);
-		Append(fields, stored.size(), 4);
-		Append(fields, contents.size(), 4);
-		Append(fields, strlen(name), 2);
-		Append(fields, 0, 2);
-
-		fDirectory += string("PK\1\2\24\0", 6) + fields + string(10, '\0');
-		Append(fDirectory, fData.size(), 4);
-		fDirectory += name;
-		fData += "PK\3\4" + fields + name + stored;
-		fCount++;
-	}
-
-	string Data() const
-	{
-		string end("PK\5\6\0\0\0\0", 8);
-		Append(end, fCount, 2);
-		Append(end, fCount, 2);
-		Append(end, fDirectory.size(), 4);
-		Append(end, fData.size(), 4);
-		Append(end, 0, 2);
-		return fData + fDirectory + end;
-	}
-
-private:
-	static void Append(string& data, unsigned long value, int size)
-	{
-		for (; size > 0; size--, value >>= 8)
-			data += (char)(value & 0xff);
-	}
-
-	string	fData;
-	string	fDirectory;
-	int		fCount;
-};
-
-
 static string
 MakeBook(const string& body, const char* encryption = NULL,
 	const string& spine = "<itemref idref='a'/><itemref idref='b'/>",
 	const string& folder = "OPS")
 {
-	Archive archive;
+	ZipWriter archive;
 	archive.Add("mimetype", "application/epub+zip", false);
 	archive.Add("META-INF/container.xml", "<container><rootfiles>"
 		"<rootfile full-path=\"" + folder
@@ -266,13 +191,76 @@ TestMetadata()
 
 
 static void
+TestWrite()
+{
+	const string text = "Intro & <x>\n\nPart\nOne\nbold  and\ttab\nline\n\n\n"
+		"caf\xc3\xa9\x01\r\nTwo\n\n";
+	EPUBCore::Run parts[] = {
+		{ 0, 0, 0 }, { text.find("Part"), EPUBCore::kBold, 1 },
+		{ text.find("One"), EPUBCore::kBold, 2 },
+		{ text.find("bold"), EPUBCore::kBold | EPUBCore::kItalic, 0 },
+		{ text.find("  and"), 0, 0 }, { text.find("Two"), 0, 3 }
+	};
+	std::vector<EPUBCore::Run> runs(parts,
+		parts + sizeof(parts) / sizeof(parts[0]));
+	EPUBCore::Metadata metadata;
+	metadata["identifier"] = "urn:uuid:2";
+	metadata["creator"] = "A & B";
+	string book;
+	string result;
+	Check(EPUBCore::Write(text, runs, metadata, book) == EPUBCore::kOk
+		&& Read(book, result, runs) == EPUBCore::kOk, "write a book");
+	Check(result == "Intro & <x>\n\n\nPart\n\n\nOne\n\nbold and tab\nline\n\n"
+		"caf\xc3\xa9\n\nTwo\n", "the text of a written book");
+	Check(runs.size() == 6 && runs[1].heading == 1 && runs[2].heading == 2
+		&& runs[3].style == (EPUBCore::kBold | EPUBCore::kItalic)
+		&& runs[4].style == 0 && runs[5].heading == 3,
+		"the styles of a written book");
+	Check(sMetadata["title"] == "Part" && metadata["title"] == "Part"
+		&& sMetadata["creator"] == "A & B"
+		&& sMetadata["identifier"] == "urn:uuid:2",
+		"the metadata of a written book");
+
+	// long text without an empty line, or a style
+	string many;
+	for (int i = 0; i < 1000000; i++)
+		many += "0123456789 <&>\n";
+	runs.erase(runs.begin(), runs.end());
+	metadata["title"].erase();
+	Check(EPUBCore::Write(many, runs, metadata, book) == EPUBCore::kOk
+		&& Read(book, result, runs) == EPUBCore::kOk
+		&& result.size() > many.size(), "write a long book");
+
+	runs.push_back(parts[1]);
+	runs[0].offset = 0;
+	metadata["title"].erase();
+	Check(EPUBCore::Write("\xef\xbf\xbf\n\na", runs, metadata, book)
+		== EPUBCore::kOk && Read(book, result, runs) == EPUBCore::kOk
+		&& sMetadata["title"] == "Untitled", "a title that cannot be shown");
+
+	// styles that do not fit the text any more, and old line ends
+	EPUBCore::Run stale[] = { { 0, 0, 0 }, { 1, EPUBCore::kBold, 0 } };
+	runs.assign(stale, stale + 2);
+	Check(EPUBCore::Write("\xc3\xa9" "a\rb", runs, metadata, book)
+		== EPUBCore::kOk && Read(book, result, runs) == EPUBCore::kOk
+		&& result == "\xc3\xa9" "a b\n", "a style inside a character");
+
+	Check(EPUBCore::Write(" \n\t\n", runs, metadata, book)
+		== EPUBCore::kInvalid, "nothing to write");
+	Check(EPUBCore::IsPlainText("a\tb\r\n\xc3\xa9"), "plain text");
+	Check(!EPUBCore::IsPlainText("a\xe9") && !EPUBCore::IsPlainText("")
+		&& !EPUBCore::IsPlainText(string("a\0", 2)), "not plain text");
+}
+
+
+static void
 TestInvalid()
 {
 	string text;
 	std::vector<EPUBCore::Run> runs;
 	Check(Read("", text, runs) == EPUBCore::kInvalid, "empty file");
 
-	Archive other;
+	ZipWriter other;
 	other.Add("mimetype", "application/vnd.oasis.opendocument.text", false);
 	Check(Read(other.Data(), text, runs) == EPUBCore::kInvalid,
 		"another ZIP format");
@@ -303,12 +291,12 @@ TestInvalid()
 	for (int i = 0; i < 200000; i++)
 		packed.append("\0\0\0\xff\xff", 5);
 	packed.append("\1\1\0\xfe\xffx", 6);
-	Archive slow;
+	ZipWriter slow;
 	slow.Add("mimetype", "application/epub+zip", false);
 	slow.Add("META-INF/container.xml", "<rootfile full-path='b.opf'/>");
 	slow.Add("b.opf", "<item id='a' href='a' media-type='text/html'/>"
 		+ spine.substr(0, 20 * 1000));
-	slow.Add("a", "x", packed);
+	slow.Add("a", "x", packed, true);
 	Check(Read(slow.Data(), text, runs) == EPUBCore::kTooLarge,
 		"a document that is slow to unpack");
 
@@ -316,7 +304,7 @@ TestInvalid()
 		== EPUBCore::kInvalid, "a long package path");
 	Check(Read(MakeBook("<p>x</p>", NULL, "<itemref idref='a'/>", "OPT"), text,
 		runs) == EPUBCore::kInvalid, "a book without any of its documents");
-	Archive longLink;
+	ZipWriter longLink;
 	longLink.Add("mimetype", "application/epub+zip", false);
 	longLink.Add("META-INF/container.xml", "<rootfile full-path='b.opf'/>");
 	longLink.Add("b.opf", "<item id='a' media-type='text/html' href='"
@@ -359,6 +347,7 @@ main(int argc, char** argv)
 	TestText();
 	TestRuns();
 	TestMetadata();
+	TestWrite();
 	TestInvalid();
 	if (sFailures == 0)
 		printf("epub_core_test: all checks passed\n");
