@@ -49,7 +49,8 @@
 
 	The pins and the card power of port B stay as the boot firmware set them
 	up. For port A the driver sets the pins and switches the Wi-Fi chip on.
-	A port is probed once, when its bus comes up. */
+	Port A is probed once, when its bus comes up, and port B also when the
+	card detect pin changes. */
 
 
 #include <algorithm>
@@ -188,6 +189,13 @@ extern "C" {
 #define GPIOX_SDIO_CMD_DATA		0x2fu
 #define GPIOX_WIFI_ENABLE		(1u << 6)
 
+// Pins of bank CARD, S905X Datasheet pages 95 and 96
+#define CARD_OUTPUT_DISABLE		0x448
+#define CARD_INPUT				0x450
+#define CARD_PULL_UP			0x4f0
+#define CARD_PULL_ENABLE		0x528
+#define CARD_DETECT				(1u << 26)		// CARD_6, low: there is a card
+
 // PWM channel E, S905X Datasheet pages 59 and 518
 #define PWM_EF_BASE				0xc1108000
 #define PWM_EF_SIZE				0x1000
@@ -202,8 +210,12 @@ extern "C" {
 static const phys_addr_t kPortABase = 0xd0070000;
 static const phys_addr_t kPortBBase = 0xd0072000;
 
-// GPIOX_6 in the device tree, include/dt-bindings/gpio/meson-gxl-gpio.h
+// GPIOX_6 and CARD_6 in the device tree,
+// include/dt-bindings/gpio/meson-gxl-gpio.h
 static const uint32 kWifiEnablePin = 85;
+static const uint32 kCardDetectPin = 48;
+
+static const int kCardDetectInterval = 5;	// in tenths of a second
 
 static const uint32 kCrystalRate = 24000000;
 static const uint32 kFclkDiv2Rate = 1000000000;
@@ -238,6 +250,7 @@ struct meson_gx_mmc_device {
 	uint64			registersSize;
 	uint32			interrupt;
 	uint32			maxFrequency;	// Hz
+	bool			hasCardDetect;
 
 	bool			IsWifiPort() const { return registers == kPortABase; }
 };
@@ -271,6 +284,7 @@ public:
 			void				Terminate();
 
 			int32				HandleInterrupt();
+			void				CheckCardDetect();
 
 private:
 			uint32				_Read(uint32 reg)
@@ -280,6 +294,10 @@ private:
 
 			status_t			_EnableClocks();
 			status_t			_PowerOnWifi();
+			status_t			_InitCardDetect();
+			bool				_IsCardDetected()
+									{ return (fPins[CARD_INPUT / 4]
+										& CARD_DETECT) == 0; }
 			status_t			_AllocateBuffer();
 			void				_Stop();
 			status_t			_Wait(bigtime_t timeout);
@@ -308,6 +326,11 @@ private:
 			spinlock			fCardInterruptLock;
 			void				(*fCardInterruptHandler)(void*);
 			void*				fCardInterruptCookie;
+			area_id				fPinArea;
+			volatile uint32*	fPins;
+			sem_id				fScanSemaphore;
+			bool				fCardDetected;		// last reading
+			bool				fCardReported;		// what the bus knows
 };
 
 
@@ -315,6 +338,13 @@ static int32
 meson_gx_mmc_interrupt(void* data)
 {
 	return ((MesonGxMmcBus*)data)->HandleInterrupt();
+}
+
+
+static void
+meson_gx_mmc_check_card_detect(void* data, int /*iteration*/)
+{
+	((MesonGxMmcBus*)data)->CheckCardDetect();
 }
 
 
@@ -333,7 +363,12 @@ MesonGxMmcBus::MesonGxMmcBus(const meson_gx_mmc_device& device)
 	fBufferAddress(0),
 	fCardInterruptLock(B_SPINLOCK_INITIALIZER),
 	fCardInterruptHandler(NULL),
-	fCardInterruptCookie(NULL)
+	fCardInterruptCookie(NULL),
+	fPinArea(-1),
+	fPins(NULL),
+	fScanSemaphore(-1),
+	fCardDetected(false),
+	fCardReported(false)
 {
 	fEventCondition.Init(this, "meson_gx_mmc events");
 
@@ -387,6 +422,10 @@ MesonGxMmcBus::MesonGxMmcBus(const meson_gx_mmc_device& device)
 
 MesonGxMmcBus::~MesonGxMmcBus()
 {
+	if (fScanSemaphore >= 0)
+		unregister_kernel_daemon(meson_gx_mmc_check_card_detect, this);
+	if (fPinArea >= 0)
+		delete_area(fPinArea);
 	if (fInterruptInstalled) {
 		_Write(SD_EMMC_IRQ_ENABLE, 0);
 		remove_io_interrupt_handler(fDevice.interrupt, meson_gx_mmc_interrupt,
@@ -987,11 +1026,60 @@ MesonGxMmcBus::SetTiming(int timing, uint32 flags)
 void
 MesonGxMmcBus::SetScanSemaphore(sem_id semaphore)
 {
-	// shortcut: the card detect pin is not read, so a card inserted later is
-	// not noticed, which needs a driver for the GPIO pins. Have the bus look
-	// for a card right away.
-	if (semaphore >= 0)
-		release_sem(semaphore);
+	if (semaphore < 0)
+		return;
+
+	// Look for a card right away, whatever the card detect pin says: the
+	// system may be on it.
+	release_sem(semaphore);
+
+	if (!fDevice.hasCardDetect || _InitCardDetect() != B_OK)
+		return;
+	if (register_kernel_daemon(meson_gx_mmc_check_card_detect, this,
+			kCardDetectInterval) == B_OK) {
+		fScanSemaphore = semaphore;
+	}
+}
+
+
+status_t
+MesonGxMmcBus::_InitCardDetect()
+{
+	fPinArea = map_physical_memory("meson_gx_mmc card detect", PERIPHS_BASE,
+		PERIPHS_SIZE, B_ANY_KERNEL_ADDRESS,
+		B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA, (void**)&fPins);
+	if (fPinArea < 0)
+		return fPinArea;
+
+	MutexLocker locker(sSharedRegistersLock);
+	fPins[CARD_OUTPUT_DISABLE / 4] = fPins[CARD_OUTPUT_DISABLE / 4]
+		| CARD_DETECT;
+	fPins[CARD_PULL_UP / 4] = fPins[CARD_PULL_UP / 4] | CARD_DETECT;
+	fPins[CARD_PULL_ENABLE / 4] = fPins[CARD_PULL_ENABLE / 4] | CARD_DETECT;
+	memory_full_barrier();
+	locker.Unlock();
+	snooze(1000);
+
+	fCardDetected = fCardReported = _IsCardDetected();
+	INFO("card detect pin: %s\n", fCardDetected ? "card" : "no card");
+	return B_OK;
+}
+
+
+/*!	Has the bus look at the slot when the card detect pin has changed, and was
+	the same twice in a row: the contacts bounce, and a card needs time to
+	start up. Polled, as the pin interrupts of these SoCs see only one edge.
+*/
+void
+MesonGxMmcBus::CheckCardDetect()
+{
+	bool detected = _IsCardDetected();
+	if (detected == fCardDetected && detected != fCardReported) {
+		INFO("card detect pin: %s\n", detected ? "card" : "no card");
+		fCardReported = detected;
+		release_sem(fScanSemaphore);
+	}
+	fCardDetected = detected;
 }
 
 
@@ -1053,9 +1141,23 @@ MesonGxMmcBus::HandleInterrupt()
 //	#pragma mark - driver
 
 
+/*!	Whether the "gpios" property \a cells is \a pin of a GXL SoC (S905X, S905D).
+	Other SoCs with this controller have other pin registers.
+*/
+static bool
+is_gxl_pin(const fdt32_t* cells, int length, uint32 pin)
+{
+	if (cells == NULL || length != 12 || fdt32_to_cpu(cells[1]) != pin)
+		return false;
+	int node = fdt_node_offset_by_phandle(gFDT, fdt32_to_cpu(cells[0]));
+	node = node < 0 ? node : fdt_parent_offset(gFDT, node);
+	return node >= 0 && fdt_node_check_compatible(gFDT, node,
+		"amlogic,meson-gxl-periphs-pinctrl") == 0;
+}
+
+
 /*!	Whether the Wi-Fi chip on port A is wired as on the P212 reference board,
-	which _PowerOnWifi() counts on: its reset is GPIOX_6 of a GXL SoC (S905X,
-	S905D). Other SoCs with this controller have other pin registers.
+	which _PowerOnWifi() counts on: its reset is GPIOX_6.
 */
 static bool
 is_wifi_port_supported(fdt_device_module_info* fdt, fdt_device* device)
@@ -1071,14 +1173,21 @@ is_wifi_port_supported(fdt_device_module_info* fdt, fdt_device* device)
 		return false;
 
 	cells = (const fdt32_t*)fdt_getprop(gFDT, node, "reset-gpios", &length);
-	if (cells == NULL || length != 12
-		|| fdt32_to_cpu(cells[1]) != kWifiEnablePin) {
-		return false;
-	}
-	node = fdt_node_offset_by_phandle(gFDT, fdt32_to_cpu(cells[0]));
-	node = node < 0 ? node : fdt_parent_offset(gFDT, node);
-	return node >= 0 && fdt_node_check_compatible(gFDT, node,
-		"amlogic,meson-gxl-periphs-pinctrl") == 0;
+	return is_gxl_pin(cells, length, kWifiEnablePin);
+}
+
+
+/*!	Whether the card detect pin is wired as on the P212 reference board, and by
+	its firmware on the Beelink Mini MXIII II: CARD_6, active low.
+*/
+static bool
+has_card_detect(fdt_device_module_info* fdt, fdt_device* device)
+{
+	int length;
+	const fdt32_t* cells = (const fdt32_t*)fdt->get_prop(device, "cd-gpios",
+		&length);
+	return is_gxl_pin(cells, length, kCardDetectPin)
+		&& (fdt32_to_cpu(cells[2]) & 1) != 0;
 }
 
 
@@ -1182,6 +1291,8 @@ meson_gx_mmc_init_driver(device_node* node, void** _cookie)
 
 	device->maxFrequency = std::min(get_cell(fdt, fdtDevice, "max-frequency",
 		52000000), (uint32)52000000);
+	device->hasCardDetect = !device->IsWifiPort()
+		&& has_card_detect(fdt, fdtDevice);
 
 	gDeviceManager->put_node(parent);
 

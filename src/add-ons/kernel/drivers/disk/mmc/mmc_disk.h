@@ -34,6 +34,10 @@ typedef struct {
 	mmc_device_interface* mmc;
 	uint16_t rca;
 	uint32_t flags;
+	int32 id;
+		// The number in the device's path, -1 if it is not published
+	bool removed;
+		// The card is gone, although its device may still be open
 
 	uint8_t deviceType;
 	bool isMMC;

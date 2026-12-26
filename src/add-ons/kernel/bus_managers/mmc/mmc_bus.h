@@ -225,10 +225,12 @@ private:
 
 				status_t		_ActivateDevice(uint16_t rca);
 				void			_AcquireScanSemaphore();
-				void			_TerminateBus();
 				void			_PublishCard(const card_info& card);
 				void			_RegisterCard(const card_info& card);
 				void			_InitialScanDone();
+				status_t		_ResetCards();
+				bool			_IsCardThere();
+				void			_RemoveCard();
 				bool			_ProbeSDIO(bool publish = true);
 				void			_SwitchSdioHighSpeed();
 				status_t		_ReadScr(uint16_t rca, uint8_t* scr);
@@ -267,6 +269,13 @@ private:
 		int32					fPendingCount;
 
 		uint16					fActiveDevice;
+		uint16					fCardRca;
+			// Of the card on the bus, 0 if there is none. Written with the bus
+			// and fRegistrationLock held.
+		uint16					fRemovedRca;
+			// Of the last card that was removed: not to be used again
+		device_node*			fCardNode;
+			// The node of a memory card, protected by fRegistrationLock
 		card_type				fCardType;
 		// FIXME card type shall be extended to map card type to RCA.
 		// In theory RCA is 16 bit allowing for 2^16 devices on signle bus
