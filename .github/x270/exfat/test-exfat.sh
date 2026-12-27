@@ -212,6 +212,21 @@ write_checks() {	# directory tag
 	mkdir -p "$t/program"
 	mv "$1/exfat_write_test/up" "$1/exfat_write_test/mapped" "$t/program/"
 	rm -rf "$1/exfat_write_test"
+	# with large clusters, 600 files leave no room for the other checks
+	ls "$t/program/up" | tail -n +51 | sed "s|^|$t/program/up/|" | xargs rm
+
+	# move files up into the root folder, which has to grow as well
+	r=0
+	mkdir "$1/top"
+	for s in $(seq 1 300); do
+		long=$(printf 'top%0197d' $s)
+		echo $s > "$1/top/$long" && mv "$1/top/$long" "$1/" \
+			&& [ "$(cat "$1/$long")" = $s ] || r=1
+	done
+	[ "$(ls "$1" | grep -c '^top0')" = 300 ] || r=1
+	rmdir "$1/top" && rm "$1"/top0* || r=1
+	[ $r = 0 ] && pass "$2: move files up into the root folder" \
+		|| bad "$2: move files up into the root folder"
 
 	# what stays: checked again after the next mount
 	(cd "$t" && find . -type f -print0 | xargs -0 sha256sum) \
