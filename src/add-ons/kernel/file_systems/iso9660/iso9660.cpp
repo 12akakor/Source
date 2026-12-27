@@ -702,6 +702,13 @@ ISOMount(const char *path, uint32 flags, iso9660_volume **_newVolume,
 		return B_BAD_VALUE;
 	}
 
+#ifndef FS_SHELL
+	// The data of an image file is read past the file cache of its file system,
+	// so what was just written has to be on the disk. O_NOCACHE would do that
+	// as well, but FAT and NTFS do not support it. Devices need no fsync().
+	fsync(volume->fd);
+#endif
+
 	deviceBlockSize = get_device_block_size(volume->fdOfSession);
 	if (deviceBlockSize < 0)  {
 		TRACE(("ISO9660 ERROR - device block size is 0\n"));
