@@ -86,6 +86,58 @@ assert mode & 0o170000 == 0o040000, oct(mode)
 struct.pack_into("<H", data, offset, 0o100000 | (mode & 0o7777))
 open(sys.argv[2], "wb").write(data)
 PY
+# sizes at and behind the limits, and a directory that is damaged halfway
+L=$work/limits; mkdir -p "$L/many"
+ln -s "$(printf 'a%.0s' $(seq 1 1023))" "$L/link1023"
+ln -s "$(printf 'a%.0s' $(seq 1 1024))" "$L/link1024"
+echo huge > "$L/huge"; echo endless > "$L/endless"
+for i in $(seq 1 1200); do : > "$L/many/file-$i"; done
+"$MKFS" --quiet --all-root -L limits -Enoinline_data -Eforce-inode-extended \
+	-x-1 "$work/limits.erofs" "$L"
+python3 - "$work/limits.erofs" "$out/limits.erofs" "$out/limits.txt" <<'PY'
+import struct, sys
+data = bytearray(open(sys.argv[1], "rb").read())
+data[1024 + 8] &= 0xfe	# no checksum
+bits = data[1024 + 12]
+meta, = struct.unpack_from("<I", data, 1024 + 40)
+
+def inode(nid):
+	return (meta << bits) + nid * 32
+
+def blocks(nid):
+	size, = struct.unpack_from("<Q", data, inode(nid) + 8)
+	start, = struct.unpack_from("<I", data, inode(nid) + 16)
+	result = [(start << bits) + i for i in range(0, size, 1 << bits)]
+	# directories have their last block behind the inode
+	if data[inode(nid)] >> 1 & 7 == 2:
+		result[-1] = inode(nid) + 64
+	return result
+
+def entries(block):
+	return struct.unpack_from("<H", data, block + 8)[0] // 12
+
+root, = struct.unpack_from("<H", data, 1024 + 14)
+found = {}
+for block in blocks(root):
+	for i in range(entries(block)):
+		nid, name = struct.unpack_from("<QH", data, block + i * 12)
+		for wanted in (b"huge", b"many", b"endless"):
+			if data[block + name:].startswith(wanted):
+				found[wanted] = nid
+assert struct.unpack_from("<Q", data, inode(found[b"huge"]) + 8)[0] == 5
+struct.pack_into("<Q", data, inode(found[b"huge"]) + 8, 2 ** 63 - 1)
+# inline data, but with the size of a file that has other blocks as well
+offset = inode(found[b"endless"])
+struct.pack_into("<H", data, offset, 2 << 1 | 1)
+struct.pack_into("<QI", data, offset + 8, 2 ** 49 + 4, 0xffffffff)
+many = blocks(found[b"many"])
+assert len(many) > 4
+# "." and ".." are in the first block and ls does not show them
+print(sum(entries(block) for block in many[:3]) - 2,
+	file=open(sys.argv[3], "w"))
+struct.pack_into("<H", data, many[3] + 8, 1)
+open(sys.argv[2], "wb").write(data)
+PY
 # cut off in the middle of a block, among the inodes at the end
 head -c -112640 "$out/inline.erofs" > "$out/truncated.erofs"
 cp "$here/test-erofs.sh" "$out/"
