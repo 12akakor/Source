@@ -224,40 +224,46 @@ main()
 	static const uint8 kDark[4] = { 60, 60, 60, 255 };
 	static const uint8 kLight[4] = { 200, 200, 200, 255 };
 
-	// TEST: settings as the old translator stored them
+	// TEST: settings as the old translator stored them, and new ones
 	const char* path = "/boot/home/config/settings/AVIFTranslator_Settings";
-	if (!BEntry(path).Exists()) {
+	for (int32 round = 0; round < 3 && !BEntry(path).Exists(); round++) {
 		BMessage old;
-		old.AddBool("/headerOnly", false);
-		old.AddBool("/dataOnly", false);
-		old.AddBool("lossless", false);
+		old.AddBool("lossless", round > 0);
 		old.AddInt32("pixfmt", 1);
 		old.AddInt32("quality", 60);
 		old.AddInt32("speed", -1);
-		old.AddInt32("tilesHorizontal", 1);
-		old.AddInt32("tilesVertical", 1);
+		if (round == 2)
+			old.AddInt32("output quality", 55);
 		BFile file(path, B_WRITE_ONLY | B_CREATE_FILE);
 		check(old.Flatten(&file) == B_OK, "write old settings");
 		file.Unset();
 
+		BTranslatorRoster roster;
+		roster.AddTranslators("/boot/system/add-ons/Translators");
 		translator_id* ids = NULL;
 		int32 count = 0;
-		BTranslatorRoster::Default()->GetAllTranslators(&ids, &count);
+		roster.GetAllTranslators(&ids, &count);
+		bool found = false;
 		for (int32 i = 0; i < count; i++) {
 			const char* name;
 			const char* info;
 			int32 version;
-			BTranslatorRoster::Default()->GetTranslatorInfo(ids[i], &name, &info,
-				&version);
+			roster.GetTranslatorInfo(ids[i], &name, &info, &version);
 			if (BString(name).FindFirst("AVIF") < 0)
 				continue;
+			found = true;
 			BMessage now;
-			BTranslatorRoster::Default()->GetConfigurationMessage(ids[i], &now);
+			roster.GetConfigurationMessage(ids[i], &now);
 			int32 speed = now.GetInt32("output speed", -99);
 			int32 quality = now.GetInt32("output quality", -99);
 			printf("  speed %d, quality %d\n", (int)speed, (int)quality);
-			check(speed == 8 && quality == 80, "old settings are not used");
+			const int32 kExpected[] = { 80, 100, 55 };
+			const char* const kNames[] = { "old settings are not used",
+				"old settings with Lossless give the best quality",
+				"a stored quality wins from the old Lossless" };
+			check(speed == 8 && quality == kExpected[round], kNames[round]);
 		}
+		check(found, "the AVIF translator is there");
 		delete[] ids;
 		BEntry(path).Remove();
 	}

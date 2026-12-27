@@ -15,7 +15,7 @@ for t in svg_core_test svg_translator_test avif_translator_test glyph_shapes_tes
 	timeout -s KILL 180 ./$t /boot/system/add-ons/Translators/SVGTranslator \
 		> "$work/$t.out" 2>&1
 	rc=$?
-	sed 's/^/  /' "$work/$t.out" | head -30
+	sed 's/^/  /' "$work/$t.out" | head -60
 	[ $rc = 0 ] && pass "$t" || bad "$t (exit $rc)"
 done
 
