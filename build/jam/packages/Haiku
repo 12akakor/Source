@@ -176,6 +176,9 @@ AddNewDriversToPackage gpio :
 	baytrail_gpio@x86,x86_64
 	mars_status_led@riscv64
 	;
+AddNewDriversToPackage gpu :
+	meson_mali@arm64
+	;
 AddNewDriversToPackage graphics :
 	hyperv_video@x86,x86_64,arm64
 	virtio_gpu
