@@ -65,7 +65,8 @@ local exfatTestFiles = read.img.gz small.img.gz big.img.gz damaged.img.gz
 	test-exfat.sh ;
 SEARCH on <exfat-test>$(exfatTestFiles)
 	= [ FDirName $(HAIKU_TOP) .github x270 exfat out ] ;
-AddFilesToHaikuImage home tests exfat : <exfat-test>$(exfatTestFiles) ;
+AddFilesToHaikuImage home tests exfat : <exfat-test>$(exfatTestFiles)
+	exfat_write_test ;
 
 # import what is shared by all images
 include [ FDirName $(HAIKU_BUILD_RULES_DIR) images definitions common-tail ] ;

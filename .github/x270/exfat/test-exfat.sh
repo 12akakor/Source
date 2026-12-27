@@ -188,12 +188,42 @@ write_checks() {	# directory tag
 		&& pass "$2: cp -a, touch and chmod on open files" \
 		|| bad "$2: cp -a, touch and chmod on open files"
 
+	# the dates of the copy: cp sets them before it closes the file
+	(cd /tmp/exfat-tree && find . -type f -print0 | sort -z \
+		| xargs -0 stat -c '%Y %n') > /tmp/exfat-times
+	(cd "$t/cp-a" && find . -type f -print0 | sort -z \
+		| xargs -0 stat -c '%Y %n') > /tmp/exfat-times-copy
+	cmp /tmp/exfat-times /tmp/exfat-times-copy \
+		&& pass "$2: cp -a keeps the dates" || bad "$2: cp -a keeps the dates"
+	cp /tmp/exfat-times "/tmp/exfat-times-$2"
+
+	# in the background: if two renames hang, it cannot be killed either
+	./exfat_write_test "$1" > "/tmp/exfat-program-$2" 2>&1 &
+	local program=$!
+	for s in $(seq 1 300); do
+		kill -0 $program 2>/dev/null || break
+		sleep 1
+	done
+	# the CI waits for the last line of this script, so leave out that line
+	sed '/TESTS/d; s/^/  /' "/tmp/exfat-program-$2"
+	grep -q "^ALL TESTS PASSED" "/tmp/exfat-program-$2" \
+		&& pass "$2: exfat_write_test ($s s)" \
+		|| bad "$2: exfat_write_test ($s s)"
+	mkdir -p "$t/program"
+	mv "$1/exfat_write_test/up" "$1/exfat_write_test/mapped" "$t/program/"
+	rm -rf "$1/exfat_write_test"
+
 	# what stays: checked again after the next mount
 	(cd "$t" && find . -type f -print0 | xargs -0 sha256sum) \
 		> "/tmp/exfat-manifest-$2"
 }
 
 persist_check() {	# directory tag
+	(cd "$1/rw-$2/cp-a" && find . -type f -print0 | sort -z \
+		| xargs -0 stat -c '%Y %n') > /tmp/exfat-times-copy
+	cmp "/tmp/exfat-times-$2" /tmp/exfat-times-copy \
+		&& pass "$2: dates of cp -a intact after remount" \
+		|| bad "$2: dates of cp -a intact after remount"
 	(cd "$1/rw-$2" && sha256sum --quiet -c "/tmp/exfat-manifest-$2") \
 		&& pass "$2: files intact after remount" \
 		|| bad "$2: files intact after remount"

@@ -230,7 +230,7 @@ jobs:
     name: boot 32-bit EFI, 64-bit kernel
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 80
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -446,7 +446,7 @@ jobs:
       # stresses it, and this step checks it afterwards with fsck.exfat and
       # the MANIFEST the test left on it.
       - name: exFAT test in the running system
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: |
           set -uo pipefail
           sudo apt-get install -y -qq ovmf socat exfatprogs
@@ -512,7 +512,7 @@ jobs:
           kill "${QEMU}" 2>/dev/null; wait "${QEMU}" 2>/dev/null
 
           result=0
-          grep -E '^(OK|FAIL)|TESTS|^exfat|stress w|differs|could not' \
+          grep -E '^ *(OK|FAIL)|sync took|TESTS|^exfat|stress w|differs|could not' \
             serial-exfat.log | tee exfat-result.txt
           grep -q 'ALL TESTS PASSED' serial-exfat.log || result=1
 
