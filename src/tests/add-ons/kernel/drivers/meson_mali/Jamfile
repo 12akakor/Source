@@ -7,3 +7,7 @@ UsePrivateHeaders graphics ;
 SimpleTest mali_probe :
 	mali_probe.cpp
 ;
+
+SimpleTest mali_job_test :
+	mali_job_test.cpp
+;

@@ -8,5 +8,8 @@ UsePrivateHeaders graphics ;
 UsePrivateKernelHeaders ;
 
 KernelAddon meson_mali :
+	buffers.cpp
+	hardware.cpp
+	jobs.cpp
 	meson_mali.cpp
 ;

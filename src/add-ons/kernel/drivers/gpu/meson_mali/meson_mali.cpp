@@ -10,329 +10,341 @@
 	driver; see <graphics/lima/lima_haiku.h> for the interface. Scan-out is the
 	display driver's business.
 
-	This is the first step: the first open powers the GPU up and identifies it,
-	the last close powers it down. No register of the GPU is touched before
-	the first open, as an access without clock or power can hang the bus.
+	The first open powers the GPU up, the last close powers it down. No register
+	of the GPU is touched before the first open, as an access without clock or
+	power can hang the bus.
 
-	Sources: the S905X datasheet 0.2 for clock, reset, power and addresses, and
-	the MIT licensed files of Linux's lima driver for the places of the blocks
-	in the GPU (lima_device.c) and the product numbers (lima_gp.c, lima_pp.c).
-	The names of the GPU's own registers are only in a GPL-2.0 file there
-	(lima_regs.h), which was not used: find_version() looks for the version
-	registers instead.
+	Jobs are not checked for the addresses they use. Each open file has its own
+	address space, so a job reaches the buffers of its own file only.
+
+	Sources: the S905X datasheet 0.2 for clock, reset, power, addresses and
+	interrupts; the GPU's own registers see mali_registers.h.
 */
 
 
+#include "mali_private.h"
+
 #include <new>
+#include <stdlib.h>
 #include <string.h>
 
+#include <algorithm>
+
 #include <Drivers.h>
-#include <KernelExport.h>
 
-#include <device_manager.h>
+#include <AutoDeleter.h>
 #include <kernel.h>
-#include <lock.h>
+#include <team.h>
 #include <util/AutoLock.h>
-
-#include <lima/lima_haiku.h>
+#include <vm/vm.h>
 
 
 #define MALI_DRIVER_MODULE_NAME	"drivers/gpu/meson_mali/driver_v1"
 #define MALI_DEVICE_MODULE_NAME	"drivers/gpu/meson_mali/device_v1"
 
-#define INFO(x...)	dprintf("meson_mali: " x)
-#define ERROR(x...)	dprintf("meson_mali: " x)
-
-
-// Registers of the SoC (S905X datasheet, chapters 16, 17 and 21). The
-// addresses belong to the SoC, the compatible string stands for them.
-
-#define MALI_BASE					0xd00c0000
-#define MALI_SIZE					0x40000
-
-#define HIU_BASE					0xc883c000
-#define HIU_SIZE					0x1000
-#define HHI_MALI_CLK_CNTL			(0x6c * 4)
-#define		MALI_CLK_SELECT_SECOND		(1u << 31)
-#define		MALI_CLK_FIRST_MASK			0xfffu
-#define		MALI_CLK_FCLK_DIV4			(5u << 9)
-#define		MALI_CLK_ENABLE				(1u << 8)
-	// bits 6:0 are the divider - 1
-#define HHI_MPLL_CNTL6				(0xa5 * 4)
-#define		MPLL_CNTL6_DIV4_ENABLE		(1u << 29)
-
-#define RESET_BASE					0xc1104000
-#define RESET_SIZE					0x1000
-#define RESET0_LEVEL				0x480
-#define		RESET0_MALI_CAPB3			(1u << 20)
-#define RESET2_LEVEL				0x488
-#define		RESET2_MALI					(1u << 14)
-
-#define AO_BASE						0xc8100000
-#define AO_SIZE						0x1000
-#define GEN_PWR_ISO_CNTL0			0xec
-#define GEN_PWR_SLEEP_ACK0			0xf0
-#define		SLEEP_ACK_MALI_SHIFT		4
-	// the domains in the order of the power registers, 1 = off
-
-// Power registers in the GPU (table II.17.4 and below it)
-#define MALI_POWER_UP				0x2000
-#define MALI_POWER_DOWN				0x2004
-
-// Blocks in the GPU
-#define MALI_GP						0x0000
-#define MALI_GP_SIZE				0x1000
-#define MALI_PP(i)					(0x8000 + (i) * 0x2000)
-#define MALI_PP_SIZE				0x2000
-
-// The upper half of a version register
-#define PRODUCT_MALI450_GP			0x0d07
-#define PRODUCT_MALI450_PP			0xcf07
-
-static const uint32 kPixelProcessors = 3;
-static const uint32 kPowerDomains = 3;
-	// GP, PP0, and PP1 with PP2
-static const bigtime_t kPowerTimeout = 10000;
-
-
-struct mali_info {
-	device_node*	node;
-	mutex			lock;
-	int32			openCount;
-
-	area_id			gpuArea;
-	addr_t			gpu;
-	area_id			hiuArea;
-	addr_t			hiu;
-	area_id			resetArea;
-	addr_t			reset;
-	area_id			aoArea;
-	addr_t			ao;
-
-	uint32			gpVersion;
-	uint32			ppVersion;
-	uint32			ppCount;
-};
+static const uint32 kMaxJobBuffers = 16384;
 
 
 static device_manager_info* sDeviceManager;
 
 
-static inline uint32
-read32(addr_t address)
+//	#pragma mark - requests
+
+
+/*!	Copies a request in; its length and \a pad say if it is the right one. */
+template<typename Type>
+static status_t
+copy_in(Type& request, void* buffer, size_t length)
 {
-	return *(volatile uint32*)address;
-}
-
-
-static inline void
-write32(addr_t address, uint32 value)
-{
-	*(volatile uint32*)address = value;
-}
-
-
-static area_id
-map_registers(phys_addr_t base, size_t size, addr_t* _address)
-{
-	return map_physical_memory("meson_mali registers", base, size,
-		B_ANY_KERNEL_ADDRESS, B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA,
-		(void**)_address);
-}
-
-
-//	#pragma mark - power
-
-
-/*!	Runs the GPU from the first clock at 500 MHz, FCLK_DIV4. That is the
-	default of Beelink's Android (def_clock in its device tree), at the same
-	voltage as all other clocks.
-*/
-static void
-enable_clock(mali_info* info)
-{
-	uint32 dividers = read32(info->hiu + HHI_MPLL_CNTL6);
-	if ((dividers & MPLL_CNTL6_DIV4_ENABLE) == 0) {
-		INFO("turning FCLK_DIV4 on\n");
-		write32(info->hiu + HHI_MPLL_CNTL6, dividers | MPLL_CNTL6_DIV4_ENABLE);
-	}
-
-	// change the source only while the clock is off
-	uint32 clock = read32(info->hiu + HHI_MALI_CLK_CNTL)
-		& ~(MALI_CLK_SELECT_SECOND | MALI_CLK_FIRST_MASK);
-	write32(info->hiu + HHI_MALI_CLK_CNTL, clock);
-	write32(info->hiu + HHI_MALI_CLK_CNTL, clock | MALI_CLK_FCLK_DIV4);
-	write32(info->hiu + HHI_MALI_CLK_CNTL,
-		clock | MALI_CLK_FCLK_DIV4 | MALI_CLK_ENABLE);
-
-	// the clock must run before the first access to the GPU
-	read32(info->hiu + HHI_MALI_CLK_CNTL);
-	spin(10);
-}
-
-
-static void
-disable_clock(mali_info* info)
-{
-	write32(info->hiu + HHI_MALI_CLK_CNTL,
-		read32(info->hiu + HHI_MALI_CLK_CNTL) & ~MALI_CLK_ENABLE);
-}
-
-
-static void
-release_reset(mali_info* info, uint32 offset, uint32 bit)
-{
-	uint32 level = read32(info->reset + offset);
-	if ((level & bit) != 0)
-		return;
-	INFO("releasing the reset at %#" B_PRIx32 "\n", offset);
-	write32(info->reset + offset, level | bit);
-	read32(info->reset + offset);
-	spin(10);
+	if (length != sizeof(Type))
+		return B_BAD_VALUE;
+	if (!IS_USER_ADDRESS(buffer))
+		return B_BAD_ADDRESS;
+	return user_memcpy(&request, buffer, sizeof(Type));
 }
 
 
 static status_t
-switch_domain(mali_info* info, uint32 domain, bool on)
+copy_array_in(void* to, uint64 address, size_t size)
 {
-	uint32 off = 1u << (SLEEP_ACK_MALI_SHIFT + domain);
-	if (((read32(info->ao + GEN_PWR_SLEEP_ACK0) & off) == 0) == on)
-		return B_OK;
+	if (!IS_USER_ADDRESS(address))
+		return B_BAD_ADDRESS;
+	return user_memcpy(to, (void*)(addr_t)address, size);
+}
 
-	write32(info->gpu + (on ? MALI_POWER_UP : MALI_POWER_DOWN), 1u << domain);
-	bigtime_t timeout = system_time() + kPowerTimeout;
-	while (((read32(info->ao + GEN_PWR_SLEEP_ACK0) & off) == 0) != on) {
-		if (system_time() > timeout) {
-			ERROR("power domain %" B_PRIu32 " does not go %s, state %#"
-				B_PRIx32 "\n", domain, on ? "on" : "off",
-				read32(info->ao + GEN_PWR_SLEEP_ACK0));
-			return B_TIMED_OUT;
-		}
-		snooze(10);
+
+static mali_buffer*
+lookup_buffer(mali_file* file, uint32 handle)
+{
+	if (handle == 0 || handle > file->handleCount)
+		return NULL;
+	return file->handles[handle - 1];
+}
+
+
+/*!	The index of a free handle. */
+static status_t
+find_free_handle(mali_file* file, uint32& _index)
+{
+	uint32 index = 0;
+	while (index < file->handleCount && file->handles[index] != NULL)
+		index++;
+	if (index == file->handleCount) {
+		uint32 count = std::max(file->handleCount * 2, (uint32)64);
+		mali_buffer** handles = (mali_buffer**)realloc(file->handles,
+			count * sizeof(mali_buffer*));
+		if (handles == NULL)
+			return B_NO_MEMORY;
+		memset(handles + file->handleCount, 0,
+			(count - file->handleCount) * sizeof(mali_buffer*));
+		file->handles = handles;
+		file->handleCount = count;
 	}
+	_index = index;
 	return B_OK;
 }
 
 
-static void
-power_down(mali_info* info)
+static status_t
+get_param(mali_file* file, void* buffer, size_t length)
 {
-	for (uint32 i = kPowerDomains; i-- > 0;) {
-		if (switch_domain(info, i, false) != B_OK)
+	drm_lima_get_param request;
+	status_t status = copy_in(request, buffer, length);
+	if (status != B_OK)
+		return status;
+	if (request.pad != 0)
+		return B_BAD_VALUE;
+
+	switch (request.param) {
+		case DRM_LIMA_PARAM_GPU_ID:
+			request.value = DRM_LIMA_PARAM_GPU_ID_MALI450;
 			break;
+		case DRM_LIMA_PARAM_NUM_PP:
+			request.value = kPixelProcessors;
+			break;
+		case DRM_LIMA_PARAM_GP_VERSION:
+			request.value = file->info->gpVersion;
+			break;
+		case DRM_LIMA_PARAM_PP_VERSION:
+			request.value = file->info->ppVersion;
+			break;
+		default:
+			return B_BAD_VALUE;
 	}
-	disable_clock(info);
+	return user_memcpy(buffer, &request, sizeof(request));
 }
 
 
-/*!	One domain after the other, as the datasheet asks for (table II.17.4). */
 static status_t
-power_up(mali_info* info)
+gem_create(mali_file* file, void* userBuffer, size_t length)
 {
-	INFO("powering up, clock %#" B_PRIx32 ", isolation %#" B_PRIx32
-		", power state %#" B_PRIx32 "\n",
-		read32(info->hiu + HHI_MALI_CLK_CNTL),
-		read32(info->ao + GEN_PWR_ISO_CNTL0),
-		read32(info->ao + GEN_PWR_SLEEP_ACK0));
+	drm_lima_gem_create request;
+	status_t status = copy_in(request, userBuffer, length);
+	if (status != B_OK)
+		return status;
+	if ((request.flags & ~LIMA_BO_FLAG_HEAP) != 0 || request.pad != 0)
+		return B_BAD_VALUE;
 
-	enable_clock(info);
-	release_reset(info, RESET0_LEVEL, RESET0_MALI_CAPB3);
-	release_reset(info, RESET2_LEVEL, RESET2_MALI);
+	MutexLocker locker(file->info->lock);
+	uint32 index;
+	status = find_free_handle(file, index);
+	if (status != B_OK)
+		return status;
+	mali_buffer* buffer;
+	status = create_buffer(file, request.size,
+		(request.flags & LIMA_BO_FLAG_HEAP) != 0, buffer);
+	if (status != B_OK)
+		return status;
 
-	for (uint32 i = 0; i < kPowerDomains; i++) {
-		status_t status = switch_domain(info, i, true);
-		if (status != B_OK) {
-			power_down(info);
-			return status;
-		}
+	request.handle = index + 1;
+	status = user_memcpy(userBuffer, &request, sizeof(request));
+	if (status != B_OK) {
+		put_buffer(file, buffer);
+		return status;
 	}
+	file->handles[index] = buffer;
 	return B_OK;
 }
 
 
-//	#pragma mark - identification
-
-
-/*!	Returns the offset of the register in the block that holds the product
-	number in its upper half, or -1.
-
-	shortcut: reads up to 8 KB of registers, use the offsets once the box has
-	reported them.
-*/
-static int32
-find_version(mali_info* info, uint32 block, uint32 size, uint32 product)
-{
-	for (uint32 offset = 0; offset < size; offset += 4) {
-		if (read32(info->gpu + block + offset) >> 16 == product)
-			return offset;
-	}
-	return -1;
-}
-
-
 static status_t
-identify(mali_info* info)
+gem_info(mali_file* file, void* userBuffer, size_t length, bool map)
 {
-	int32 gpOffset = find_version(info, MALI_GP, MALI_GP_SIZE,
-		PRODUCT_MALI450_GP);
-	int32 ppOffset = find_version(info, MALI_PP(0), MALI_PP_SIZE,
-		PRODUCT_MALI450_PP);
-	if (gpOffset < 0 || ppOffset < 0) {
-		ERROR("not a Mali-450: version registers at %" B_PRId32 " and %"
-			B_PRId32 "\n", gpOffset, ppOffset);
-		return B_DEVICE_NOT_FOUND;
-	}
+	drm_lima_gem_info request;
+	status_t status = copy_in(request, userBuffer, length);
+	if (status != B_OK)
+		return status;
 
-	info->gpVersion = read32(info->gpu + MALI_GP + gpOffset);
-	info->ppVersion = read32(info->gpu + MALI_PP(0) + ppOffset);
-	info->ppCount = 0;
-	for (uint32 i = 0; i < kPixelProcessors; i++) {
-		uint32 version = read32(info->gpu + MALI_PP(i) + ppOffset);
-		if (version == info->ppVersion)
-			info->ppCount++;
-		else
-			ERROR("PP%" B_PRIu32 " has version %#" B_PRIx32 "\n", i, version);
-	}
+	MutexLocker locker(file->info->lock);
+	mali_buffer* buffer = lookup_buffer(file, request.handle);
+	if (buffer == NULL || (map && buffer->heap))
+		return B_BAD_VALUE;
+	request.va = buffer->address;
+	request.offset = 0;
+	area_id source = buffer->chunks[0];
+	locker.Unlock();
+	if (!map)
+		return user_memcpy(userBuffer, &request, sizeof(request));
 
-	INFO("Mali-450, GP version %#" B_PRIx32 " (at %#" B_PRIx32 "), %" B_PRIu32
-		" PPs version %#" B_PRIx32 " (at %#" B_PRIx32 ")\n", info->gpVersion,
-		gpOffset, info->ppCount, info->ppVersion, ppOffset);
-	return B_OK;
-}
-
-
-static void
-unmap_hardware(mali_info* info)
-{
-	delete_area(info->gpuArea);
-	delete_area(info->hiuArea);
-	delete_area(info->resetArea);
-	delete_area(info->aoArea);
-	info->gpuArea = info->hiuArea = info->resetArea = info->aoArea = -1;
-}
-
-
-static status_t
-start_gpu(mali_info* info)
-{
-	info->gpuArea = map_registers(MALI_BASE, MALI_SIZE, &info->gpu);
-	info->hiuArea = map_registers(HIU_BASE, HIU_SIZE, &info->hiu);
-	info->resetArea = map_registers(RESET_BASE, RESET_SIZE, &info->reset);
-	info->aoArea = map_registers(AO_BASE, AO_SIZE, &info->ao);
-
-	status_t status = B_NO_MEMORY;
-	if (info->gpuArea >= 0 && info->hiuArea >= 0 && info->resetArea >= 0
-		&& info->aoArea >= 0) {
-		status = power_up(info);
-	}
+	void* address = NULL;
+	team_id team = team_get_current_team_id();
+	area_id area = vm_clone_area(team, "mali buffer", &address, B_ANY_ADDRESS,
+		B_READ_AREA | B_WRITE_AREA, REGION_NO_PRIVATE_MAP, source, true);
+	if (area < 0)
+		return area;
+	// a clone does not get the memory type of the original by itself
+	status = vm_set_area_memory_type(area, 0, B_WRITE_COMBINING_MEMORY);
 	if (status == B_OK) {
-		status = identify(info);
-		if (status != B_OK)
-			power_down(info);
+		request.offset = (addr_t)address;
+		status = user_memcpy(userBuffer, &request, sizeof(request));
 	}
 	if (status != B_OK)
-		unmap_hardware(info);
+		vm_delete_area(team, area, true);
 	return status;
+}
+
+
+static status_t
+gem_close(mali_file* file, void* userBuffer, size_t length)
+{
+	lima_haiku_gem_close request;
+	status_t status = copy_in(request, userBuffer, length);
+	if (status != B_OK)
+		return status;
+	if (request.pad != 0)
+		return B_BAD_VALUE;
+
+	MutexLocker locker(file->info->lock);
+	mali_buffer* buffer = lookup_buffer(file, request.handle);
+	if (buffer == NULL)
+		return B_BAD_VALUE;
+	file->handles[request.handle - 1] = NULL;
+	put_buffer(file, buffer);
+	return B_OK;
+}
+
+
+static status_t
+gem_wait(mali_file* file, void* userBuffer, size_t length)
+{
+	drm_lima_gem_wait request;
+	status_t status = copy_in(request, userBuffer, length);
+	if (status != B_OK)
+		return status;
+	if (request.op == 0
+		|| (request.op & ~(LIMA_GEM_WAIT_READ | LIMA_GEM_WAIT_WRITE)) != 0) {
+		return B_BAD_VALUE;
+	}
+
+	MutexLocker locker(file->info->lock);
+	mali_buffer* buffer = lookup_buffer(file, request.handle);
+	if (buffer == NULL)
+		return B_BAD_VALUE;
+	uint64 job = buffer->lastJob;
+	locker.Unlock();
+	return wait_for_job(file->info, job, request.timeout_ns);
+}
+
+
+static status_t
+fence_wait(mali_file* file, void* userBuffer, size_t length)
+{
+	lima_haiku_fence_wait request;
+	status_t status = copy_in(request, userBuffer, length);
+	if (status != B_OK)
+		return status;
+
+	MutexLocker locker(file->info->lock);
+	if (request.pad != 0 || request.fence > file->info->submitted)
+		return B_BAD_VALUE;
+	locker.Unlock();
+
+	status = wait_for_job(file->info, request.fence, request.timeout_ns);
+	if (status != B_OK)
+		return status;
+	locker.Lock();
+	request.failed_jobs = file->failedJobs;
+	locker.Unlock();
+	return user_memcpy(userBuffer, &request, sizeof(request));
+}
+
+
+static status_t
+check_frame(const mali_job* job)
+{
+	if (job->pipe == LIMA_PIPE_GP) {
+		const uint32* frame = job->gp.frame;
+		if (frame[0] > frame[1] || frame[2] > frame[3] || frame[4] > frame[5]
+			|| (frame[0] == frame[1] && frame[2] == frame[3])) {
+			return B_BAD_VALUE;
+		}
+		return B_OK;
+	}
+	if (job->pp.num_pp == 0 || job->pp.num_pp > kPixelProcessors
+		|| job->pp._pad != 0) {
+		return B_BAD_VALUE;
+	}
+	return B_OK;
+}
+
+
+static status_t
+gem_submit(mali_file* file, void* userBuffer, size_t length)
+{
+	lima_haiku_gem_submit request;
+	status_t status = copy_in(request, userBuffer, length);
+	if (status != B_OK)
+		return status;
+	const drm_lima_gem_submit& submit = request.submit;
+	if (submit.ctx != 0 || submit.flags != 0 || submit.out_sync != 0
+		|| submit.in_sync[0] != 0 || submit.in_sync[1] != 0
+		|| submit.pipe > LIMA_PIPE_PP || submit.nr_bos > kMaxJobBuffers
+		|| submit.frame_size != (submit.pipe == LIMA_PIPE_GP
+			? sizeof(drm_lima_gp_frame) : sizeof(drm_lima_m450_pp_frame))) {
+		return B_BAD_VALUE;
+	}
+
+	size_t namesSize = submit.nr_bos * sizeof(drm_lima_gem_submit_bo);
+	drm_lima_gem_submit_bo* names
+		= (drm_lima_gem_submit_bo*)malloc(std::max(namesSize, (size_t)1));
+	MemoryDeleter namesDeleter(names);
+	mali_job* job = (mali_job*)calloc(1,
+		sizeof(mali_job) + submit.nr_bos * sizeof(mali_buffer*));
+	MemoryDeleter jobDeleter(job);
+	if (names == NULL || job == NULL)
+		return B_NO_MEMORY;
+
+	job->file = file;
+	job->pipe = submit.pipe;
+	if (namesSize != 0)
+		status = copy_array_in(names, submit.bos, namesSize);
+	if (status == B_OK)
+		status = copy_array_in(&job->gp, submit.frame, submit.frame_size);
+	if (status == B_OK)
+		status = check_frame(job);
+	if (status != B_OK)
+		return status;
+
+	MutexLocker locker(file->info->lock);
+	for (uint32 i = 0; status == B_OK && i < submit.nr_bos; i++) {
+		mali_buffer* buffer = lookup_buffer(file, names[i].handle);
+		if (buffer != NULL) {
+			buffer->references++;
+			job->buffers[job->bufferCount++] = buffer;
+		} else
+			status = B_BAD_VALUE;
+	}
+	if (status == B_OK)
+		status = submit_job(job);
+	if (status != B_OK) {
+		for (uint32 i = 0; i < job->bufferCount; i++)
+			put_buffer(file, job->buffers[i]);
+		return status;
+	}
+	request.fence = job->number;
+	jobDeleter.Detach();
+	locker.Unlock();
+	return user_memcpy(userBuffer, &request, sizeof(request));
 }
 
 
@@ -353,18 +365,51 @@ mali_uninit_device(void* deviceCookie)
 }
 
 
+/*!	Device locked. */
+static void
+delete_file(mali_file* file)
+{
+	mali_info* info = file->info;
+	cancel_jobs(file);
+	for (uint32 i = 0; i < file->handleCount; i++) {
+		if (file->handles[i] != NULL)
+			put_buffer(file, file->handles[i]);
+	}
+	delete_address_space(file);
+	free(file->handles);
+	free(file);
+
+	if (--info->openCount == 0) {
+		stop_gpu(info);
+		INFO("powered down\n");
+	}
+}
+
+
 static status_t
 mali_open(void* deviceCookie, const char* path, int openMode, void** _cookie)
 {
 	mali_info* info = (mali_info*)deviceCookie;
+	mali_file* file = (mali_file*)calloc(1, sizeof(mali_file));
+	if (file == NULL)
+		return B_NO_MEMORY;
+	file->info = info;
+
 	MutexLocker locker(info->lock);
 	if (info->openCount == 0) {
 		status_t status = start_gpu(info);
-		if (status != B_OK)
+		if (status != B_OK) {
+			free(file);
 			return status;
+		}
 	}
 	info->openCount++;
-	*_cookie = info;
+	status_t status = create_address_space(file);
+	if (status != B_OK) {
+		delete_file(file);
+		return status;
+	}
+	*_cookie = file;
 	return B_OK;
 }
 
@@ -379,13 +424,9 @@ mali_close(void* cookie)
 static status_t
 mali_free(void* cookie)
 {
-	mali_info* info = (mali_info*)cookie;
-	MutexLocker locker(info->lock);
-	if (--info->openCount == 0) {
-		power_down(info);
-		unmap_hardware(info);
-		INFO("powered down\n");
-	}
+	mali_file* file = (mali_file*)cookie;
+	MutexLocker locker(file->info->lock);
+	delete_file(file);
 	return B_OK;
 }
 
@@ -407,43 +448,27 @@ mali_write(void* cookie, off_t position, const void* buffer, size_t* _length)
 
 
 static status_t
-get_param(mali_info* info, void* buffer, size_t length)
-{
-	drm_lima_get_param request;
-	if (length != sizeof(request))
-		return B_BAD_VALUE;
-	if (!IS_USER_ADDRESS(buffer)
-		|| user_memcpy(&request, buffer, sizeof(request)) != B_OK) {
-		return B_BAD_ADDRESS;
-	}
-	if (request.pad != 0)
-		return B_BAD_VALUE;
-
-	switch (request.param) {
-		case DRM_LIMA_PARAM_GPU_ID:
-			request.value = DRM_LIMA_PARAM_GPU_ID_MALI450;
-			break;
-		case DRM_LIMA_PARAM_NUM_PP:
-			request.value = info->ppCount;
-			break;
-		case DRM_LIMA_PARAM_GP_VERSION:
-			request.value = info->gpVersion;
-			break;
-		case DRM_LIMA_PARAM_PP_VERSION:
-			request.value = info->ppVersion;
-			break;
-		default:
-			return B_BAD_VALUE;
-	}
-	return user_memcpy(buffer, &request, sizeof(request));
-}
-
-
-static status_t
 mali_control(void* cookie, uint32 op, void* buffer, size_t length)
 {
-	if (op == LIMA_HAIKU_GET_PARAM)
-		return get_param((mali_info*)cookie, buffer, length);
+	mali_file* file = (mali_file*)cookie;
+	switch (op) {
+		case LIMA_HAIKU_GET_PARAM:
+			return get_param(file, buffer, length);
+		case LIMA_HAIKU_GEM_CREATE:
+			return gem_create(file, buffer, length);
+		case LIMA_HAIKU_GEM_INFO:
+			return gem_info(file, buffer, length, false);
+		case LIMA_HAIKU_GEM_MMAP:
+			return gem_info(file, buffer, length, true);
+		case LIMA_HAIKU_GEM_CLOSE:
+			return gem_close(file, buffer, length);
+		case LIMA_HAIKU_GEM_SUBMIT:
+			return gem_submit(file, buffer, length);
+		case LIMA_HAIKU_GEM_WAIT:
+			return gem_wait(file, buffer, length);
+		case LIMA_HAIKU_FENCE_WAIT:
+			return fence_wait(file, buffer, length);
+	}
 	return B_DEV_INVALID_IOCTL;
 }
 
@@ -484,12 +509,35 @@ mali_register_device(device_node* node)
 static status_t
 mali_init_driver(device_node* node, void** _driverCookie)
 {
-	mali_info* info = new(std::nothrow) mali_info;
+	mali_info* info = new(std::nothrow) mali_info();
 	if (info == NULL)
 		return B_NO_MEMORY;
-	memset(info, 0, sizeof(*info));
 	info->node = node;
+	info->gpuArea = info->hiuArea = info->resetArea = info->aoArea = -1;
 	mutex_init(&info->lock, "meson_mali");
+	B_INITIALIZE_SPINLOCK(&info->interruptLock);
+	info->completedCondition.Init(info, "mali job done");
+	info->eventCondition.Init(info, "mali interrupt");
+
+	// shortcut: one limit for all programs together, add one per team once
+	// programs get in each other's way
+	system_info system;
+	get_system_info(&system);
+	info->maxBytes = (uint64)system.max_pages * B_PAGE_SIZE / 2;
+
+	info->jobSemaphore = create_sem(0, "mali jobs");
+	info->jobThread = spawn_kernel_thread(job_thread, "mali jobs",
+		B_DISPLAY_PRIORITY, info);
+	if (info->jobSemaphore < 0 || info->jobThread < 0) {
+		status_t status = info->jobSemaphore < 0
+			? info->jobSemaphore : info->jobThread;
+		delete_sem(info->jobSemaphore);
+		kill_thread(info->jobThread);
+		mutex_destroy(&info->lock);
+		delete info;
+		return status;
+	}
+	resume_thread(info->jobThread);
 
 	*_driverCookie = info;
 	return B_OK;
@@ -500,6 +548,9 @@ static void
 mali_uninit_driver(void* driverCookie)
 {
 	mali_info* info = (mali_info*)driverCookie;
+	delete_sem(info->jobSemaphore);
+	status_t result;
+	wait_for_thread(info->jobThread, &result);
 	mutex_destroy(&info->lock);
 	delete info;
 }
