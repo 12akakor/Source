@@ -46,6 +46,7 @@ for image in inline plain compact block512 chunk4k chunk64k; do
 		|| wrong "links and time are $(stat -c '%h %Y' $mnt/hello.txt)"
 	[ "$(stat -c '%h %i' $mnt/hard1)" = "2 $(stat -c %i $mnt/hard2)" ] \
 		|| wrong "hard links"
+	[ "$(stat -c %o $mnt/hello.txt)" = 65536 ] || wrong "I/O size"
 	[ "$(stat -c %a $mnt/r4095)" = 600 ] || wrong "mode of r4095"
 	ls $mnt/not-there 2>/dev/null && wrong "found a missing file"
 	touch $mnt/new 2>/dev/null && wrong "writing worked"
@@ -80,6 +81,24 @@ if device=$(mount_image speed.erofs /tmp/er-speed); then
 	unmount_image /tmp/er-speed $device
 else
 	echo "FAIL speed: could not mount"; fail=1
+fi
+
+if device=$(mount_image limits.erofs /tmp/er-limits); then
+	result=OK
+	wrong() { echo "  limits: $*"; result=FAIL; }
+	link=$(readlink /tmp/er-limits/link1023)
+	[ ${#link} = 1023 ] || wrong "link of 1023 bytes gives ${#link}"
+	link=$(readlink /tmp/er-limits/link1024) && wrong "link of 1024 bytes gives ${#link}"
+	size=$(stat -c %s /tmp/er-limits/huge 2>/dev/null) && wrong "file of $size bytes"
+	count=$(ls /tmp/er-limits/many 2>/dev/null | wc -l)
+	ls /tmp/er-limits/many >/dev/null 2>&1 && wrong "no error for the damaged directory"
+	[ "$count" = "$(cat limits.txt)" ] \
+		|| wrong "damaged directory: $count entries, not $(cat limits.txt)"
+	echo "$result limits"
+	[ $result = OK ] || fail=1
+	unmount_image /tmp/er-limits $device
+else
+	echo "FAIL limits: could not mount"; fail=1
 fi
 
 # errors are fine, a crash or hang is not
