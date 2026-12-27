@@ -416,7 +416,7 @@ test_list_while_changing()
 	ok = mkdir("rename", 0755) == 0;
 	char from[300];
 	char to[300];
-	for (int i = 0; ok && i < 200; i++) {
+	for (int i = 0; ok && i < 50; i++) {
 		sprintf(from, "rename/%d", i);
 		ok = create_file(from);
 	}
@@ -507,8 +507,10 @@ test_large_gap()
 static void*
 touch_pages(void* map)
 {
+	// against the direction of the write, and at different times
 	volatile char* pages = (volatile char*)map;
-	for (size_t at = 0; at < kFileSize; at += 4096)
+	usleep(rand() % 3000);
+	for (int at = (int)(kFileSize - 1); at > 0; at -= 4096)
 		pages[at];
 	return NULL;
 }

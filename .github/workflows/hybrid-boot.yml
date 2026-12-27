@@ -517,7 +517,7 @@ jobs:
           kill "${QEMU}" 2>/dev/null; wait "${QEMU}" 2>/dev/null
 
           result=0
-          grep -E '^ *(OK|FAIL)|sync took|TESTS|^exfat|stress w|differs|could not' \
+          grep -E '^ *(OK|FAIL)|sync took|longest stat|writes lost|entries, |rounds|MB free|TESTS|^exfat|stress w|differs|could not' \
             serial-exfat.log | tee exfat-result.txt
           grep -q 'ALL TESTS PASSED' serial-exfat.log || result=1
 

@@ -197,6 +197,7 @@ write_checks() {	# directory tag
 		&& pass "$2: cp -a keeps the dates" || bad "$2: cp -a keeps the dates"
 	cp /tmp/exfat-times "/tmp/exfat-times-$2"
 
+	echo "  $(($(free_bytes "$1") / 1000000)) MB free"
 	# in the background: if two renames hang, it cannot be killed either
 	./exfat_write_test "$1" > "/tmp/exfat-program-$2" 2>&1 &
 	local program=$!

@@ -11,7 +11,7 @@ mnt=$(mktemp -d)
 # read.img: files written by Linux, including a fragmented file (its
 # clusters are not contiguous, so it uses the FAT chain), names in
 # several scripts and sizes around cluster borders
-truncate -s 24M "$out/read.img"
+truncate -s 64M "$out/read.img"
 mkfs.exfat -q -c 4K -L EXREAD "$out/read.img"
 sudo mount -o loop,uid=$(id -u),gid=$(id -g) "$out/read.img" "$mnt"
 (
@@ -40,7 +40,7 @@ truncate -s 8M "$out/small.img"
 mkfs.exfat -q -c 4K -L EXSMALL "$out/small.img"
 
 # big.img: 128 KiB clusters, for the stress test and large files
-truncate -s 128M "$out/big.img"
+truncate -s 256M "$out/big.img"
 mkfs.exfat -q -c 128K -L EXBIG "$out/big.img"
 
 # damaged.img: read.img with random bytes in its FAT and directories;
