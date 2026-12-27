@@ -70,6 +70,20 @@ for n in bare bold; do
 	cmp /tmp/r-$n-2.txt /tmp/r-$n.want && pass "RTF $n: the text survives STXT and RTF" \
 		|| { bad "RTF $n: the text survives STXT and RTF"; sed 's/^/  got: /' /tmp/r-$n-2.txt; echo; }
 done
+# text before and after the first style, and non-breaking characters
+printf '%s' '{\rtf1\ansi Hello {\b World} tail a\~b c\_d}' > /tmp/s.rtf
+printf 'Hello World tail a\302\240b c\342\200\221d' > /tmp/s.want
+rm -f /tmp/s.txt /tmp/s.stxt /tmp/s-2.rtf /tmp/s-2.txt
+translate /tmp/s.rtf /tmp/s.txt TEXT > /dev/null 2>&1
+check "RTF: non-breaking space and hyphen" cmp /tmp/s.txt /tmp/s.want
+translate /tmp/s.rtf /tmp/s.stxt STXT > /dev/null 2>&1
+translate /tmp/s.stxt /tmp/s-2.rtf RTF > /dev/null 2>&1
+translate /tmp/s-2.rtf /tmp/s-2.txt TEXT > /dev/null 2>&1
+check "RTF: text before the first style survives" cmp /tmp/s-2.txt /tmp/s.want
+check "RTF: only the group is bold" \
+	grep -Eq '\\b\\fs[0-9]+ World\\pard\\plain\\f[0-9]+\\cf[0-9]+\\fs[0-9]+  tail' /tmp/s-2.rtf
+sed 's/^/  got: /' /tmp/s-2.rtf; echo
+cp /tmp/s.rtf /boot/home/Desktop/around.rtf
 cp /tmp/r-bold.rtf /boot/home/Desktop/escaped.rtf
 
 printf '{\\rtf1\\ansi This text has no style.\\par}' > /boot/home/Desktop/plain.rtf
