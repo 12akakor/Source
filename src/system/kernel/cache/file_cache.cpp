@@ -854,9 +854,7 @@ do_cache_io(void* _cacheRef, void* cookie, off_t offset, addr_t buffer,
 		if ((pagesProcessed % MAX_IO_VECS) == 0) {
 			// Re-evaluate the low memory situation and select the
 			// read/write hook accordingly
-			if (size >= BYPASS_IO_SIZE
-				&& low_resource_state(B_KERNEL_RESOURCE_PAGES)
-					!= B_NO_LOW_RESOURCE) {
+			if (size >= BYPASS_IO_SIZE && useBuffer) {
 				// In low memory situations we bypass the cache beyond a
 				// certain I/O size.
 				function = doWrite ? write_to_file : read_from_file;

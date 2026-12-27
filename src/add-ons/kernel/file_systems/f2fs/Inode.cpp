@@ -496,6 +496,8 @@ Inode::IO(io_request* request)
 			// WritePages() can do it in parts. The file already refers to the
 			// new blocks, so they need their data before a checkpoint can go
 			// on.
+			dprintf("f2fs test: %" B_PRIuSIZE " of %" B_PRIdOFF " bytes fit\n",
+				mapped, length);
 			status = _WriteMapped(cookie, request,
 				(uint8*)cookie + cookieSize);
 			if (status != B_OK)
@@ -1606,6 +1608,9 @@ Inode::_MapForWrite(off_t pos, size_t length, file_io_vec* vecs,
 			if (bytes != F2FS_BLOCK_SIZE) {
 				// before anything changes, so that an error is not the end of
 				// the volume
+				static int32 sParts = 0;
+				if (atomic_add(&sParts, 1) % 100 == 0)
+					dprintf("f2fs test: part of a block\n");
 				contents.SetTo(calloc(1, F2FS_BLOCK_SIZE));
 				result = contents.Get() != NULL ? B_OK : B_NO_MEMORY;
 				if (result == B_OK && isBlock)
