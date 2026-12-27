@@ -363,7 +363,7 @@ stress_persist() {	# tag
 
 rm -rf "$work"; mkdir -p "$work"
 echo "exfat: boot volume has $(( $(free_bytes "$here") / 1048576 )) MB free"
-for i in read small big damaged loop rodir; do
+for i in read small big damaged loop rodir huge upcase; do
 	gzip -dc $i.img.gz > "$work/$i.img" || bad "unpack $i.img"
 done
 
@@ -482,6 +482,38 @@ if mountvolume RKEXFATCI 2>/dev/null && [ -d /RKEXFATCI ]; then
 		pass "stick: \"Mount read-only\" does not allow writing"
 	fi
 	mountvolume -u RKSTICK
+
+	# mountvolume mounts it read/write; the runner pulls it out while files
+	# are copied to it
+	mountvolume RKSTICK >/dev/null
+	head -c 5000000 /dev/urandom > /tmp/exfat-pull
+	touch /RKSTICK/new && pass "stick: it is mounted read/write" \
+		|| bad "stick: it is mounted read/write"
+	(
+		n=0
+		while cp /tmp/exfat-pull /RKSTICK/copy$((n % 6)); do n=$((n + 1)); done
+		echo "  copied $n files"
+	) > /tmp/exfat-copies 2>&1 &
+	copies=$!
+	sleep 3
+	echo "exfat: pull the stick now"
+	for i in $(seq 1 60); do
+		kill -0 $copies 2>/dev/null || break
+		sleep 1
+	done
+	kill -0 $copies 2>/dev/null && bad "stick: copying ends when it is pulled" \
+		|| pass "stick: copying ends when it is pulled"
+	tail -n 2 /tmp/exfat-copies
+	if df | grep -q RKSTICK; then
+		if unmount -f /RKSTICK; then
+			pass "stick: unmounted at the first try after it was pulled"
+		else
+			bad "stick: unmounted at the first try after it was pulled"
+			unmount -f /RKSTICK
+		fi
+	else
+		pass "stick: it was unmounted by itself after it was pulled"
+	fi
 fi
 
 # a folder with the read-only attribute, as Windows sets it on customised
@@ -519,6 +551,38 @@ if device=$(mount_image "$work/loop.img" /tmp/ex-loop); then
 	unmount_image /tmp/ex-loop "$device"
 else
 	bad "loop: mount loop.img"
+fi
+
+# a file that says it is much larger than the volume: deleting it must not
+# free the clusters of the others
+if device=$(mount_image "$work/huge.img" /tmp/ex-huge); then
+	before=$(free_bytes /tmp/ex-huge)
+	rm -f /tmp/ex-huge/gap-a 2>/dev/null
+	head -c 3000000 /dev/urandom > /tmp/exfat-ref
+	cp /tmp/exfat-ref /tmp/ex-huge/new 2>/dev/null
+	sync
+	after=$(free_bytes /tmp/ex-huge)
+	[ "$after" -le "$before" ] && pass "huge: no clusters are freed" \
+		|| bad "huge: no clusters are freed ($before, $after)"
+	unmount_image /tmp/ex-huge "$device"
+	device=$(mount_image "$work/huge.img" /tmp/ex-huge) || bad "huge: remount"
+	(cd /tmp/ex-huge && grep -v ' \./gap-a$' SHA256SUMS \
+		| sha256sum --quiet -c -) \
+		&& pass "huge: the other files are intact" \
+		|| bad "huge: the other files are intact"
+	unmount_image /tmp/ex-huge "$device"
+else
+	bad "huge: mount"
+fi
+
+# without a valid up-case table the volume is read-only, but all files open
+if device=$(mount_image "$work/upcase.img" /tmp/ex-upcase); then
+	(cd /tmp/ex-upcase && sha256sum --quiet -c SHA256SUMS) \
+		&& pass "upcase: all files can be read" \
+		|| bad "upcase: all files can be read"
+	unmount_image /tmp/ex-upcase "$device"
+else
+	bad "upcase: mount"
 fi
 
 # a damaged image: errors are fine, a crash or hang is not

@@ -132,6 +132,13 @@ struct cluster_list {
 };
 
 
+static uint64
+heap_bytes(const exfat_disk* disk)
+{
+	return (uint64)disk->cluster_count * cluster_size(disk);
+}
+
+// The length can be at most heap_bytes().
 static uint32
 clusters_for(const exfat_disk* disk, uint64 length)
 {
@@ -202,6 +209,13 @@ static bool
 cluster_ok(const exfat_disk* disk, uint32 cluster)
 {
 	return cluster >= 2 && (uint64)cluster <= (uint64)disk->cluster_count + 1;
+}
+
+static bool
+run_ok(const exfat_disk* disk, uint32 first, uint32 count)
+{
+	return first >= 2
+		&& (uint64)first + count <= (uint64)disk->cluster_count + 2;
 }
 
 static bool
@@ -409,28 +423,15 @@ zero_cluster(work* job, uint32 cluster)
 static bool
 bitmap_run_free(const exfat_disk* disk, uint32 start, uint32 count)
 {
-	if (count == 0 || start < 2)
+	if (count == 0)
 		return false;
-	if ((uint64)start + count - 1 > (uint64)disk->cluster_count + 1)
+	if (!run_ok(disk, start, count))
 		return false;
 	for (uint32 index = 0; index < count; index++) {
 		if (bitmap_test(disk, start + index))
 			return false;
 	}
 	return true;
-}
-
-static status_t
-bitmap_take(work* job, uint32 start, uint32 count)
-{
-	for (uint32 index = 0; index < count; index++) {
-		if (bitmap_test(job->disk, start + index))
-			return B_BAD_DATA;
-		bitmap_assign(job->disk, start + index, true);
-		if (job->disk->free_clusters > 0)
-			job->disk->free_clusters--;
-	}
-	return bitmap_flush(job, start, count);
 }
 
 static status_t
@@ -443,6 +444,53 @@ bitmap_give(work* job, uint32 start, uint32 count)
 		}
 	}
 	return bitmap_flush(job, start, count);
+}
+
+static status_t
+bitmap_take(work* job, uint32 start, uint32 count)
+{
+	for (uint32 index = 0; index < count; index++) {
+		if (bitmap_test(job->disk, start + index))
+			return B_BAD_DATA;
+		bitmap_assign(job->disk, start + index, true);
+		if (job->disk->free_clusters > 0)
+			job->disk->free_clusters--;
+	}
+	status_t status = bitmap_flush(job, start, count);
+	if (status != B_OK)
+		bitmap_give(job, start, count);
+	return status;
+}
+
+static status_t
+mark_bad(work* job, uint32 cluster)
+{
+	bitmap_assign(job->disk, cluster, true);
+	if (job->disk->free_clusters > 0)
+		job->disk->free_clusters--;
+	return bitmap_flush(job, cluster, 1);
+}
+
+/* Takes a free run, unless the FAT marks one of its clusters as bad. That one
+   is then marked as used, so that it is not found again. */
+static status_t
+take_run(work* job, uint32 start, uint32 count, bool* taken)
+{
+	*taken = false;
+	uint32 per = job->disk->block_size / 4;
+	for (uint32 index = 0; index < count; index++) {
+		uint32 cluster = start + index;
+		if (index == 0 || cluster % per == 0) {
+			status_t status = read_block(job,
+				job->disk->fat_block + (uint64)cluster / per);
+			if (status != B_OK)
+				return status;
+		}
+		if (r32(job->block + (cluster % per) * 4) == kClusterBad)
+			return mark_bad(job, cluster);
+	}
+	*taken = true;
+	return bitmap_take(job, start, count);
 }
 
 static uint32
@@ -502,10 +550,7 @@ alloc_one(work* job, uint32* cluster)
 			if (status != B_OK)
 				return status;
 			if (fat == kClusterBad) {
-				bitmap_assign(disk, candidate, true);
-				if (disk->free_clusters > 0)
-					disk->free_clusters--;
-				status = bitmap_flush(job, candidate, 1);
+				status = mark_bad(job, candidate);
 				if (status != B_OK)
 					return status;
 				cursor = candidate + 1;
@@ -531,13 +576,16 @@ alloc_run(work* job, uint32 count, uint32 prefer, uint32* first)
 	if (disk->free_clusters < count)
 		return B_DEVICE_FULL;
 	uint32 last = disk->cluster_count + 1;
+	bool taken = false;
 	if (bitmap_run_free(disk, prefer, count)) {
-		status_t status = bitmap_take(job, prefer, count);
+		status_t status = take_run(job, prefer, count, &taken);
 		if (status != B_OK)
 			return status;
-		*first = prefer;
-		disk->hint = (uint64)prefer + count <= last ? prefer + count : 2;
-		return B_OK;
+		if (taken) {
+			*first = prefer;
+			disk->hint = (uint64)prefer + count <= last ? prefer + count : 2;
+			return B_OK;
+		}
 	}
 	uint32 hint = (disk->hint >= 2 && disk->hint <= last) ? disk->hint : 2;
 	for (int pass = 0; pass < 2; pass++) {
@@ -555,9 +603,13 @@ alloc_run(work* job, uint32 count, uint32 prefer, uint32* first)
 				run++;
 				start++;
 				if (run == count) {
-					status_t status = bitmap_take(job, begin, count);
+					status_t status = take_run(job, begin, count, &taken);
 					if (status != B_OK)
 						return status;
+					if (!taken) {
+						start = begin;
+						break;
+					}
 					*first = begin;
 					disk->hint = (uint64)begin + count <= last
 						? begin + count : 2;
@@ -1408,7 +1460,9 @@ node_from_set(exfat_disk* disk, const uint8* bytes, uint32 index,
 	node->valid_length = r64(bytes + 32 + 8);
 	node->first_cluster = r32(bytes + 32 + 20);
 	node->data_length = r64(bytes + 32 + 24);
-	(void)disk;
+	// a damaged length would name clusters of other files
+	if (node->data_length > heap_bytes(disk))
+		return B_BAD_DATA;
 	return B_OK;
 }
 
@@ -1448,8 +1502,9 @@ lookup_units(work* job, const exfat_node* directory, const uint16* name,
 			status = dir_read_entry_seq(job, directory, &cur, index + 1, stream);
 			if (status != B_OK)
 				return status;
+			// without the up-case table, the hash is only right for ASCII
 			if (stream[0] == kTypeStream && stream[3] == units
-				&& r16(stream + 4) == hash) {
+				&& (r16(stream + 4) == hash || job->disk->upcase == NULL)) {
 				uint8 stackSet[19 * 32];
 				uint8* set = entries <= 19 ? stackSet
 					: (uint8*)malloc(entries * 32);
@@ -1501,6 +1556,10 @@ exfat_lookup(exfat_store* store, exfat_disk* disk, const exfat_node* directory,
 	uint16 unitsName[kNameMax];
 	uint8 units = 0;
 	status_t status = utf8_to_utf16(name, unitsName, &units);
+	if (status == B_BAD_VALUE) {
+		// no file can have this name, for example "*.jpg"
+		return B_ENTRY_NOT_FOUND;
+	}
 	if (status != B_OK)
 		return status;
 	work job;
@@ -1622,9 +1681,10 @@ publish_new(work* job, exfat_node* parent, exfat_node* directory,
 		return status;
 	uint32 cluster = 0;
 	status = remember_cluster(job, directory, index, &cluster);
+	if (status == B_OK)
+		status = node_from_set(job->disk, bytes, index, cluster, created);
 	if (status != B_OK)
-		return status;
-	status = node_from_set(job->disk, bytes, index, cluster, created);
+		deactivate_set(job, directory, index, entries);
 	return status;
 }
 
@@ -1720,12 +1780,15 @@ link_new_clusters(work* job, exfat_node* node, uint32 extra)
 	}
 	uint32 prefer = last + 1;
 	if ((node->flags & kFlagNoFat) != 0 && bitmap_run_free(job->disk, prefer, extra)) {
-		status_t status = bitmap_take(job, prefer, extra);
+		bool taken;
+		status_t status = take_run(job, prefer, extra, &taken);
 		if (status != B_OK)
 			return status;
-		node->last_cluster = prefer + extra - 1;
-		node->last_index = oldCount + extra - 1;
-		return B_OK;
+		if (taken) {
+			node->last_cluster = prefer + extra - 1;
+			node->last_index = oldCount + extra - 1;
+			return B_OK;
+		}
 	}
 	status_t status = B_OK;
 	bool wasContiguous = (node->flags & kFlagNoFat) != 0;
@@ -1837,12 +1900,12 @@ grow_directory(work* job, exfat_node* parent, exfat_node* directory)
 	bool stayedContiguous = false;
 	if (oldCount > 0 && (oldFlags & kFlagNoFat) != 0
 		&& bitmap_run_free(job->disk, tail + 1, 1)) {
-		status = bitmap_take(job, tail + 1, 1);
+		status = take_run(job, tail + 1, 1, &stayedContiguous);
 		if (status != B_OK)
 			return status;
 		newest = tail + 1;
-		stayedContiguous = true;
-	} else {
+	}
+	if (!stayedContiguous) {
 		status = alloc_one(job, &newest);
 		if (status != B_OK)
 			return status;
@@ -1996,7 +2059,7 @@ exfat_set_size(exfat_store* store, exfat_disk* disk, exfat_node* parent,
 {
 	if (node->is_dir && dataLength > kDirMax)
 		return B_DEVICE_FULL;
-	if (dataLength > (uint64)disk->cluster_count * cluster_size(disk))
+	if (dataLength > heap_bytes(disk))
 		return B_DEVICE_FULL;
 	if (validLength > dataLength)
 		validLength = dataLength;
@@ -2041,8 +2104,11 @@ exfat_set_size(exfat_store* store, exfat_disk* disk, exfat_node* parent,
 	if (status != B_OK) {
 		if (newCount > oldCount && node->first_cluster >= 2) {
 			uint32 cluster = node->first_cluster;
+			uint32 tail = 0;
 			for (uint32 index = 0; index < newCount; index++) {
 				uint32 current = cluster;
+				if (index + 1 == oldCount)
+					tail = current;
 				if (index + 1 < newCount) {
 					uint32 next = 0;
 					if ((node->flags & kFlagNoFat) != 0)
@@ -2054,6 +2120,9 @@ exfat_set_size(exfat_store* store, exfat_disk* disk, exfat_node* parent,
 				if (index >= oldCount && cluster_ok(disk, current))
 					bitmap_give(&job, current, 1);
 			}
+			// the chain must not go on into clusters that are free now
+			if ((oldFlags & kFlagNoFat) == 0 && cluster_ok(disk, tail))
+				fat_set(&job, tail, kClusterEnd);
 		}
 		node->data_length = oldData;
 		node->valid_length = oldValid;
@@ -2068,6 +2137,10 @@ status_t
 exfat_free_allocation(exfat_store* store, exfat_disk* disk, uint32 first,
 	uint64 dataLength, uint8 flags)
 {
+	if (dataLength > heap_bytes(disk)) {
+		disk->can_write = false;
+		return B_BAD_DATA;
+	}
 	uint32 count = clusters_for(disk, dataLength);
 	if (count == 0 || first < 2)
 		return B_OK;
@@ -2081,8 +2154,7 @@ exfat_free_allocation(exfat_store* store, exfat_disk* disk, uint32 first,
 		return status;
 	}
 	if ((flags & kFlagNoFat) != 0) {
-		if (!cluster_ok(disk, first) || count == 0
-			|| !cluster_ok(disk, first + count - 1)) {
+		if (!run_ok(disk, first, count)) {
 			disk->can_write = false;
 			work_close(&job);
 			return B_BAD_DATA;
@@ -2105,10 +2177,11 @@ exfat_free_allocation(exfat_store* store, exfat_disk* disk, uint32 first,
 		uint32 next = 0;
 		if (index + 1 < count) {
 			status = fat_get(&job, cluster, &next);
-			if (status != B_OK || !cluster_ok(disk, next)) {
+			if (status != B_OK)
+				break;
+			if (!cluster_ok(disk, next)) {
 				disk->can_write = false;
-				if (status == B_OK)
-					status = B_BAD_DATA;
+				status = B_BAD_DATA;
 				break;
 			}
 		}
@@ -2156,8 +2229,7 @@ shrink_allocation(work* job, exfat_node* parent, exfat_node* node,
 
 	if (newCount > 0) {
 		if ((node->flags & kFlagNoFat) != 0) {
-			if (!cluster_ok(job->disk, node->first_cluster)
-				|| !cluster_ok(job->disk, node->first_cluster + oldCount - 1)) {
+			if (!run_ok(job->disk, node->first_cluster, oldCount)) {
 				job->disk->can_write = false;
 				return B_BAD_DATA;
 			}
@@ -2234,9 +2306,11 @@ shrink_allocation(work* job, exfat_node* parent, exfat_node* node,
 		uint32 next = 0;
 		if (index + 1 < toFree) {
 			status = fat_get(job, cluster, &next);
-			if (status != B_OK || !cluster_ok(job->disk, next)) {
+			if (status != B_OK)
+				return status;
+			if (!cluster_ok(job->disk, next)) {
 				job->disk->can_write = false;
-				return status != B_OK ? status : B_BAD_DATA;
+				return B_BAD_DATA;
 			}
 		}
 		status = fat_set(job, cluster, 0);
@@ -2331,8 +2405,11 @@ directory_occupied(work* job, const exfat_node* directory)
 {
 	uint32 capacity = (uint32)(directory->data_length / 32);
 	uint8 primary[32];
+	dir_cursor cur;
+	memset(&cur, 0, sizeof(cur));
 	for (uint32 index = 0; index < capacity; index++) {
-		status_t status = read_set(job, directory, index, primary, 1);
+		status_t status = dir_read_entry_seq(job, directory, &cur, index,
+			primary);
 		if (status != B_OK)
 			return status;
 		if (primary[0] == 0)
@@ -2477,6 +2554,10 @@ exfat_rename(exfat_store* store, exfat_disk* disk, exfat_node* fromParent,
 	if (status == B_OK) {
 		status = deactivate_set(&job, fromDir, source.entry_index,
 			(uint32)source.secondary_count + 1);
+		if (status != B_OK) {
+			// two entries must not name the same clusters
+			deactivate_set(&job, toDir, published.entry_index, entries);
+		}
 		published.first_cluster = source.first_cluster;
 		published.data_length = source.data_length;
 		published.valid_length = source.valid_length;
@@ -2605,7 +2686,7 @@ exfat_write_bytes(exfat_store* store, exfat_disk* disk, exfat_node* parent,
 		return B_OK;
 	if (pos + length < pos)
 		return B_BAD_VALUE;
-	if (pos + length > (uint64)disk->cluster_count * cluster_size(disk))
+	if (pos + length > heap_bytes(disk))
 		return B_DEVICE_FULL;
 	uint64 end = pos + length;
 	uint64 oldValid = node->valid_length;

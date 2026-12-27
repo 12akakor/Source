@@ -160,9 +160,59 @@ open(sys.argv[1], "wb").write(data)
 PY
 fsck.exfat -n "$out/rodir.img"
 
+# huge.img: read.img with a length for the file "gap-a" whose last cluster
+# wraps around with 32 bits; deleting it must not free all clusters.
+# upcase.img: read.img with a wrong checksum of the up-case table.
+for i in huge upcase; do cp "$out/read.img" "$out/$i.img"; done
+python3 - "$out/huge.img" "$out/upcase.img" <<'PY'
+import struct, sys
+def load(path):
+	data = bytearray(open(path, "rb").read())
+	fat_offset, fat_length, heap_offset, cluster_count, root = \
+		struct.unpack_from("<IIIII", data, 80)
+	sector = 1 << data[108]
+	size = sector << data[109]
+	offsets = []
+	while 2 <= root <= cluster_count + 1:
+		offsets += [heap_offset * sector + (root - 2) * size + k
+			for k in range(0, size, 32)]
+		root, = struct.unpack_from("<I", data, fat_offset * sector + 4 * root)
+	return data, offsets, size
+data, offsets, size = load(sys.argv[1])
+done = 0
+for i, at in enumerate(offsets):
+	if data[at] != 0x85:
+		continue
+	entries = offsets[i:i + data[at + 1] + 1]
+	name = b"".join(data[e + 2:e + 32] for e in entries[2:]) \
+		.decode("utf-16-le")[:data[entries[1] + 3]]
+	if name != "gap-a":
+		continue
+	stream = entries[1]
+	first, = struct.unpack_from("<I", data, stream + 20)
+	data[stream + 1] |= 2
+	struct.pack_into("<Q", data, stream + 24, (2 ** 32 + 3 - first) * size)
+	checksum = 0
+	for k, e in enumerate(entries):
+		for b in range(32):
+			if k == 0 and b in (2, 3):
+				continue
+			checksum = (((checksum << 15) | (checksum >> 1)) + data[e + b]) \
+				& 0xffff
+	struct.pack_into("<H", data, at + 2, checksum)
+	done += 1
+assert done == 1
+open(sys.argv[1], "wb").write(data)
+data, offsets, size = load(sys.argv[2])
+table = [at for at in offsets if data[at] == 0x82]
+assert len(table) == 1
+data[table[0] + 4] ^= 0xff
+open(sys.argv[2], "wb").write(data)
+PY
+
 # the images are mostly empty: ship them compressed, the test unpacks
 # them to work copies
-for i in read small big damaged loop rodir; do
+for i in read small big damaged loop rodir huge upcase; do
 	gzip -9 "$out/$i.img"
 done
 

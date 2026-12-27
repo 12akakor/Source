@@ -497,6 +497,11 @@ jobs:
               sleep 2
               shot=1
             fi
+            if [ -z "${pulled:-}" ] && grep -q 'exfat: pull the stick now' serial-exfat.log; then
+              echo "pulling the stick out after ${elapsed}s"
+              mon 'device_del usbstick'
+              pulled=1
+            fi
             if ! kill -0 "${QEMU}" 2>/dev/null; then
               echo "::error::QEMU exited after ${elapsed}s"; break
             fi
