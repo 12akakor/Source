@@ -316,6 +316,7 @@ main(int argc, char** argv)
 		return 2;
 	}
 
+	test_uncached(expected);
 	test_move_up();
 	test_mapping(expected);
 	test_times();
