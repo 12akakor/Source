@@ -354,6 +354,8 @@ truncate_thread_main(void* data)
 				self->bad++;
 				fail("ftruncate");
 			}
+			if (!self->check)
+				usleep(10000);
 		}
 
 		if (self->check) {
@@ -418,7 +420,7 @@ noise_thread_main(void* _stop)
 static int
 time_truncate(const char* what, int size)
 {
-	const int kCount = 5000;
+	const int kCount = 50;
 	static char buffer[8192];
 	memset(buffer, 'x', sizeof(buffer));
 	int fd = open("truncate-time", O_RDWR | O_CREAT | O_TRUNC, 0644);

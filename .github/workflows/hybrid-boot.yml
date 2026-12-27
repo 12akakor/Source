@@ -25,7 +25,7 @@ on:
         default: renkuos
         required: false
   push:
-    branches: [test-f2fs]
+    branches: [test-vfs-pages]
 
 permissions:
   contents: read

@@ -474,6 +474,8 @@ Inode::IO(io_request* request)
 		return B_UNSUPPORTED;
 			// lets the VFS use the methods above
 
+	if (io_request_is_write(request) && length <= 49152)
+		snooze(2000);
 	const size_t maxCount = length / F2FS_BLOCK_SIZE + 2;
 	const size_t cookieSize = sizeof(io_cookie)
 		+ maxCount * sizeof(file_io_vec);
@@ -538,6 +540,8 @@ Inode::IO(io_request* request)
 		return status;
 	}
 
+	if (io_request_is_write(request) && length <= 49152)
+		snooze(5000);
 	return do_iterative_fd_io(fVolume->Device(), request, &_GetVecsHook,
 		&_FinishedHook, cookie);
 }
@@ -727,6 +731,7 @@ Inode::SetSize(off_t size)
 			status = file_cache_set_size(fFileCache, size);
 		if (status != B_OK)
 			return status;
+		snooze(3000);
 	}
 
 	{
@@ -1393,6 +1398,7 @@ Inode::_ClearTailOnDisk(off_t from)
 		// no reason to give up the volume: the cache has the zeros as well
 		return B_OK;
 	}
+	snooze(20000);
 	memset(buffer + length, 0, F2FS_BLOCK_SIZE - length);
 
 	Segments& segments = fVolume->GetSegments();
