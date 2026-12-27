@@ -135,7 +135,10 @@ public:
 	{
 		release(out);
 		out = in;
-		out.engine = in.engine != NULL ? tvg::calloc(1, 1) : NULL;
+		out.engine = NULL;
+			// calloc() can throw
+		if (in.engine != NULL)
+			out.engine = tvg::calloc(1, 1);
 	}
 
 	virtual void metrics(const tvg::FontMetrics& fm, tvg::TextMetrics& out)

@@ -52,7 +52,7 @@ static inline bool _isGroupType(SvgNodeType type)
 //a stroke width should be ignored for bounding box calculations
 static Box _bounds(Paint* paint)
 {
-    float x, y, w, h;
+    float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;  //Local change: bounds() does not set them if there is nothing
     paint->bounds(&x, &y, &w, &h);
     return {x, y, w, h};
 }
@@ -80,7 +80,7 @@ static void _transformMultiply(const Matrix* mBBox, Matrix* gradTransf)
 
 static LinearGradient* _applyLinearGradientProperty(SvgStyleGradient* g, const Box& vBox, const Box& viewport, int opacity)
 {
-    if (g->stops.empty()) return nullptr;
+    if (g->stops.empty() || !svgCopy(g->stops.count * sizeof(Fill::ColorStop))) return nullptr;
 
     Fill::ColorStop* stops;
     auto fillGrad = LinearGradient::gen();
@@ -133,7 +133,7 @@ static LinearGradient* _applyLinearGradientProperty(SvgStyleGradient* g, const B
 
 static RadialGradient* _applyRadialGradientProperty(SvgStyleGradient* g, const Box& vBox, const Box& viewport, int opacity)
 {
-    if (g->stops.empty()) return nullptr;
+    if (g->stops.empty() || !svgCopy(g->stops.count * sizeof(Fill::ColorStop))) return nullptr;
 
     Fill::ColorStop *stops;
     auto fillGrad = RadialGradient::gen();
@@ -492,6 +492,7 @@ static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* n
 
     auto child = filterNode->child.data;
     for (uint32_t i = 0; i < filterNode->child.count; ++i, ++child) {
+        if (!svgSpend(*child)) break;  //Local change
         if ((*child)->type == SvgNodeType::GaussianBlur) {
             auto& gauss = (*child)->node.gaussianBlur;
 
@@ -1059,7 +1060,7 @@ static void _applyTextBaseline(Text* text, SvgBaseline baseline, Matrix& transfo
 {
     if (baseline == SvgBaseline::Auto || baseline == SvgBaseline::Alphabetic) return;
 
-    TextMetrics tm;
+    TextMetrics tm{};  //Local change: metrics() does not set it without a font
     if (text->metrics(tm) != Result::Success) return;  // ascent > 0, descent < 0
 
     auto shift = 0.0f;
@@ -1443,39 +1444,6 @@ static void _updateInvalidViewSize(Scene* scene, Box& vBox, float& w, float& h, 
 }
 
 
-static void _loadFonts(Array<FontFace>& fonts)
-{
-    if (fonts.empty()) return;
-
-    constexpr size_t MAX_SCAN = 40;
-    constexpr size_t KEY_LEN = 10;  // "ttf;base64" / "otf;base64"
-
-    for (auto& p : fonts) {
-        if (!p.name) continue;
-
-        size_t shift = 0;
-        const char* type = nullptr;
-        auto limit = (p.srcLen < MAX_SCAN) ? p.srcLen : MAX_SCAN;
-
-        for (size_t i = 0; i + KEY_LEN <= limit; ++i) {
-            if (!memcmp(p.src + i, "ttf;base64", KEY_LEN)) {
-                shift = i + KEY_LEN + 1;  // skip ","
-                type = "ttf";
-                break;
-            }
-            if (!memcmp(p.src + i, "otf;base64", KEY_LEN)) {
-                shift = i + KEY_LEN + 1;
-                type = "otf";
-                break;
-            }
-        }
-        if (type) {
-            auto size = b64Decode(p.src + shift, p.srcLen - shift, &p.decoded);
-            Text::load(p.name, p.decoded, size, type);
-        }
-    }
-}
-
 static bool _hasUserSpaceGradients(SvgParserContext& ctx)
 {
     for (auto& p : ctx.gradients) {
@@ -1499,8 +1467,6 @@ Scene* svgSceneBuild(SvgParserContext& ctx, Box vBox, float w, float h, AspectRa
     //TODO: aspect ratio is valid only if viewBox was set
 
     if (!ctx.doc || (ctx.doc->type != SvgNodeType::Doc)) return nullptr;
-
-    _loadFonts(ctx.fonts);
 
     auto docNode = _sceneBuildHelper(ctx, ctx.doc, vBox, svgPath, false, 0);
     if (!docNode) return nullptr;  //Local change

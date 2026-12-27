@@ -50,10 +50,10 @@ struct Fill::Impl
 
     void copy(const Fill::Impl& dup)
     {
-        cnt = dup.cnt;
         spread = dup.spread;
         colorStops = tvg::malloc<ColorStop>(sizeof(ColorStop) * dup.cnt);
         if (dup.cnt > 0) memcpy(colorStops, dup.colorStops, sizeof(ColorStop) * dup.cnt);
+        cnt = dup.cnt;
         transform = dup.transform;
     }
 

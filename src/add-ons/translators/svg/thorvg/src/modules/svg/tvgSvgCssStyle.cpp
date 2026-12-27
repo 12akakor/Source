@@ -121,7 +121,7 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from, bool 
     }
     if (((from->stroke.flags & SvgStrokeFlags::Dash) && !(keep & SvgStyleFlags::StrokeDashArray)) ||
         _isImportanceApplicable(to->flagsImportance, from->flagsImportance, SvgStyleFlags::StrokeDashArray)) {
-        if (from->stroke.flags & SvgStrokeFlags::Dash) {
+        if ((from->stroke.flags & SvgStrokeFlags::Dash) && svgCopy(from->stroke.dash.array.count * sizeof(float))) {
             to->stroke.dash.array.clear();
             to->stroke.dash.array.reserve(from->stroke.dash.array.count);
             for (auto& p : from->stroke.dash.array) to->stroke.dash.array.push(p);

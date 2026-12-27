@@ -21,6 +21,7 @@
  * SOFTWARE.
  */
 
+#include <stdexcept>
 #include "tvgSwCommon.h"
 
 /************************************************************************/
@@ -61,8 +62,11 @@ static void _rotate(Point& pt, float radian)
 static void _growBorder(SwStrokeBorder* border, uint32_t newPts)
 {
     if (border->pts.count + newPts <= border->pts.reserved) return;
-    border->pts.grow(newPts * 20 + border->pts.count / 2);  //Local change: a fixed step was slow for long paths
-    border->tags = tvg::realloc<uint8_t>(border->tags, border->pts.reserved);      //align the pts / tags memory size
+    if (border->pts.count > 16 * 1024 * 1024) throw std::length_error("too many points");  //Local change
+    //Local change: a fixed step was slow for long paths. The tags go first, as both can throw and pts.reserved is their size.
+    auto size = border->pts.count + newPts * 20 + border->pts.count / 2;
+    border->tags = tvg::realloc<uint8_t>(border->tags, size);
+    border->pts.reserve(size);
 }
 
 

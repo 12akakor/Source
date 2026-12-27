@@ -544,6 +544,86 @@ TestLayers()
 }
 
 
+static std::string
+Repeat(const char* part, int count)
+{
+	std::string result;
+	for (int i = 0; i < count; i++)
+		result += part;
+	return result;
+}
+
+
+// Each of these took minutes or gigabytes. Most of them are drawn now; those
+// that share a large list between many elements are too large.
+static void
+TestLongLists()
+{
+	std::string classes;
+	for (int i = 0; i < 150000; i++)
+		classes += "a" + std::to_string(i) + " ";
+	const std::string ones = Repeat("1 ", 200000);
+	const std::string name(500000, 'a');
+	const struct {
+		const char* what;
+		std::string body;
+		SVGCore::Status status;
+	} kDocuments[] = {
+		{ "huge exponents",
+			"<path d='M" + Repeat("1e4294967295 1 ", 100) + "'/>",
+			SVGCore::kOk },
+		{ "a style of semicolons",
+			"<rect style='" + Repeat(";", 1000000) + "'/>", SVGCore::kOk },
+		{ "a style of names",
+			"<rect style='" + Repeat("a;", 500000) + "'/>", SVGCore::kOk },
+		{ "lines far outside the picture",
+			"<path d='M0 0" + Repeat("L900000 100L-900000 101", 20000) + "'/>",
+			SVGCore::kOk },
+		{ "curves far outside the picture",
+			"<path stroke='red' d='M0 0" + Repeat("C900000 900000 -900000 "
+				"900000 100 -900000", 5000) + "'/>", SVGCore::kOk },
+		{ "many class names",
+			"<style>.b{fill:red}</style><rect class='" + classes + "'/>",
+			SVGCore::kTooLarge },
+		{ "inherited dashes",
+			"<g stroke-dasharray='" + ones + "'>" + Repeat("<rect/>", 30000)
+				+ "</g>", SVGCore::kTooLarge },
+		{ "dashes of a class",
+			"<style>.a{stroke-dasharray:" + ones + "}</style>"
+				+ Repeat("<rect class='a'/>", 20000), SVGCore::kTooLarge },
+		{ "a gradient with many stops",
+			"<linearGradient id='g'>" + Repeat("<stop offset='1'/>", 30000)
+				+ "</linearGradient>" + Repeat("<rect fill='url(#g)' "
+				"width='9' height='9'/>", 20000), SVGCore::kTooLarge },
+		{ "an inherited name",
+			"<g fill='url(#" + name + ")'>" + Repeat("<rect/>", 30000)
+				+ "</g>", SVGCore::kTooLarge },
+		{ "copies of a long text",
+			"<text id='a'>" + name + "</text>"
+				+ Repeat("<use href='#a'/>", 20000), SVGCore::kTooLarge },
+		{ "a filter with many blurs",
+			"<filter id='f'>" + Repeat("<feGaussianBlur stdDeviation='1'/>",
+				20000) + "</filter>" + Repeat("<rect filter='url(#f)' "
+				"width='9' height='9'/>", 20000), SVGCore::kTooLarge }
+	};
+	for (const auto& document : kDocuments) {
+		SVGCore::Image image;
+		Check(Render(("<svg xmlns='http://www.w3.org/2000/svg' width='200' "
+				"height='200'>" + document.body + "</svg>").c_str(), image)
+			== document.status, document.what);
+	}
+
+	// Only the part of a shape inside the picture shows.
+	SVGCore::Image image;
+	Check(Render("<svg xmlns='http://www.w3.org/2000/svg' width='4' "
+		"height='4'><path fill='#f00' d='M-90000 -90000L90000 -90000L90000 2"
+		"L-90000 2z'/></svg>", image) == SVGCore::kOk,
+		"a shape around the picture");
+	CheckPixel(image, 3, 1, 0, 0, 255, 255, "inside the shape");
+	CheckPixel(image, 0, 2, 0, 0, 0, 0, "outside the shape");
+}
+
+
 static void
 TestInvalid()
 {
@@ -556,6 +636,8 @@ TestInvalid()
 		"garbage is rejected");
 	Check(Render("<html><body/></html>", image) == SVGCore::kInvalidData,
 		"non-SVG XML is rejected");
+	Check(Render("<svg xmlns=\"http://www.w3.org/2000/svg\"><defs/></svg>",
+		image) == SVGCore::kInvalidData, "no size and no drawing is rejected");
 	Check(Render("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"0\" "
 		"height=\"10\"><rect width=\"10\" height=\"10\" fill=\"red\"/>"
 		"</svg>", image) == SVGCore::kInvalidData,
@@ -601,6 +683,7 @@ main()
 	TestReferences();
 	TestText();
 	TestLayers();
+	TestLongLists();
 	TestInvalid();
 
 	if (sFailures == 0) {

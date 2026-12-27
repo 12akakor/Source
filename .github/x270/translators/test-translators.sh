@@ -36,7 +36,7 @@ done
 	for i in $(seq 5000); do echo '</g>'; done
 	echo '</svg>'; } > deep.svg
 # 6,000 different characters are drawn, 80,000 are refused, both in a short time
-for f in chars.svg manychars.svg; do
+for f in chars.svg manychars.svg farlines.svg; do
 	start=$(date +%s)
 	timeout -s KILL 240 translate $f "$work/$f.png" PNG > "$work/log" 2>&1
 	rc=$?

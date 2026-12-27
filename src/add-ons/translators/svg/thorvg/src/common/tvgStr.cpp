@@ -23,6 +23,7 @@
 
 #include "config.h"
 #include <cmath>
+#include <algorithm>
 #include "tvgCommon.h"
 #include "tvgMath.h"
 #include "tvgStr.h"
@@ -141,7 +142,8 @@ float toFloat(const char *str, char **end)
         if (isdigit(*iter)) {
             while (*iter == '0') iter++;
             for (; isdigit(*iter); iter++) {
-                exponentPart = exponentPart * 10U + static_cast<unsigned int>(*iter - '0');
+                //Local change: the limit, as the loops below take this many steps
+                exponentPart = std::min(exponentPart * 10U + static_cast<unsigned int>(*iter - '0'), 100U);
             }
         } else if (!isdigit(*(a - 1))) {
             a = str;

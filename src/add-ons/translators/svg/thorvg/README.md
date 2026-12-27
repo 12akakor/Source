@@ -26,7 +26,13 @@ Local changes relative to upstream:
 - `src/modules/svg`: `svgNodeBudget` limits how many nodes a document can
   expand to. Without it, a document of 2 kB can use up all memory. Steps
   through lists count as well (`svgVisit()`, 256 for one node), as many
-  references in a large document took minutes.
+  references in a large document took minutes, and so do copies of dashes,
+  gradient stops, names, and text (`svgCopy()`, 64 bytes for one node).
+- `src/renderer/tvgInitializer.cpp`: `deadlinePassed()` is true 30 seconds
+  after `Initializer::init()`. Parsing and drawing both stop then.
+- `src/modules/svg` and `src/renderer/tvgText.h`: text without a font, and a
+  document that draws nothing and has no size, used uninitialized memory.
+- `src/modules/svg`: fonts in a document (`@font-face`) are ignored.
 - `src/modules/svg`: embedded images are copied instead of looked up in a list
   of all images, and `src/renderer/tvgLoader.h` counts references to a loader
   in 32 bits. With 16 bits, it was freed while in use.
@@ -52,12 +58,17 @@ Local changes relative to upstream:
   outline, and text can have a stroke. Characters can be given by their number.
 - `src/renderer/cpu_engine/tvgSwRenderer.cpp`: the size of a layer is calculated
   in 64 bits. All layers together take at most 1 GiB, and a document draws at
-  most 8 Gi pixels, where an effect counts eight times, and for at most 30
-  seconds, for shapes that are small but complex. Beyond that it throws
-  `std::length_error`. The surface of the canvas is remembered, as an exception
+  most 8 Gi pixels, where an effect counts eight times. Beyond that, or after
+  the 30 seconds, it throws `std::length_error`. The surface of the canvas is remembered, as an exception
   can leave a layer as the active one, which was then freed twice.
-- `src/common/tvgStr.cpp` no longer reads INF and NAN and clamps numbers to
-  1e9, and `src/common/tvgMath.cpp` measures curves with a relative error, and
+- `src/renderer/cpu_engine/tvgSwRle.cpp`: parts of a line outside the picture
+  are no longer walked pixel by pixel, for every band. They are skipped, or
+  drawn as a vertical line when they are to the left or right of it.
+- An array, buffer, or pointer is only changed after the allocation of its new
+  memory succeeded. Upstream frees the old memory or sets the new size first,
+  which `std::bad_alloc` turned into a double free or a write outside a block.
+- `src/common/tvgStr.cpp` no longer reads INF and NAN, clamps numbers to 1e9
+  and exponents to 100, and `src/common/tvgMath.cpp` measures curves with a relative error, and
   splits them at most ten times.
   The renderer did not end on such values, or overflowed the stack.
 - `src/common/tvgStr.cpp`: `duplicate()` no longer measures all of the text that

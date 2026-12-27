@@ -21,6 +21,7 @@
  * SOFTWARE.
  */
 
+#include <chrono>
 #include "tvgCommon.h"
 #include "tvgLock.h"
 #include "tvgTaskScheduler.h"
@@ -49,6 +50,7 @@ namespace tvg {
 
 static uint16_t _version = 0;
 static StrictKey _key;
+static std::chrono::steady_clock::time_point _started;
 
 static bool _buildVersionInfo(uint32_t* major, uint32_t* minor, uint32_t* micro)
 {
@@ -82,10 +84,18 @@ static bool _buildVersionInfo(uint32_t* major, uint32_t* minor, uint32_t* micro)
 /* External Class Implementation                                        */
 /************************************************************************/
 
+//Local change: the last resort against documents that take very long
+bool tvg::deadlinePassed()
+{
+    return std::chrono::steady_clock::now() - _started > std::chrono::seconds(30);
+}
+
+
 Result Initializer::init(uint32_t threads)
 {
     ScopedLock lock(_key);
     if (engineInit++ > 0) return Result::Success;
+    _started = std::chrono::steady_clock::now();
 
     if (!_buildVersionInfo(nullptr, nullptr, nullptr)) return Result::Unknown;
 

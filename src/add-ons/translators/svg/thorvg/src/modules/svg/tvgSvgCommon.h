@@ -654,14 +654,6 @@ struct SvgNodeIdPair
     char *id;
 };
 
-struct FontFace
-{
-    char* name = nullptr;
-    char* src = nullptr;
-    size_t srcLen = 0;
-    char* decoded = nullptr;
-};
-
 enum struct OpenedTagType : uint8_t
 {
     Other = 0,
@@ -682,7 +674,6 @@ struct SvgParserContext
     Array<SvgStyleGradient*> gradientStack; //For stops
     Array<SvgNodeIdPair> nodesToStyle;
     Array<char*> images;        //embedded images
-    Array<FontFace> fonts;
 
     // TODO: We can remove map and directly use the name instead of id in ThorVG v2
     // TODO: Maybe we can replace this with std::map. Currently, ArrayList seems fast enough.
@@ -706,6 +697,9 @@ bool svgSpend(const SvgNode* node);
 //Local change: many references in a large document would take minutes, so every
 //step through a list of nodes is counted. Returns false if the budget is spent.
 bool svgVisit(size_t steps = 1);
+
+//Local change: copies of data that nodes share or inherit, 64 bytes for one node
+inline bool svgCopy(size_t bytes) { return svgVisit(bytes * 4); }
 
 //Local change: nodes are handled recursively, and a thread can have a stack of
 //no more than 256 kB. Deeper documents spend the whole budget at once.
