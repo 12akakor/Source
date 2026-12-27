@@ -66,7 +66,8 @@ SEARCH on <tr-test>$(translatorFiles)
 	= [ FDirName $(HAIKU_TOP) .github x270 translators ] ;
 AddFilesToHaikuImage home tests translators : <tr-test>$(translatorFiles)
 	avif_translator_test glyph_shapes_test
-	[ FFilterByBuildFeatures svg_core_test@!gcc2 svg_translator_test@!gcc2 ] ;
+	[ FFilterByBuildFeatures svg_core_test@!gcc2 svg_translator_test@!gcc2
+		HEICTranslatorTest@!gcc2 ] ;
 
 # import what is shared by all images
 include [ FDirName $(HAIKU_BUILD_RULES_DIR) images definitions common-tail ] ;

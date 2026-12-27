@@ -11,7 +11,8 @@ pass() { echo "OK $*"; }
 bad() { echo "FAIL $*"; fail=1; }
 
 # -s KILL because a crash waits for the debugger
-for t in svg_core_test svg_translator_test avif_translator_test glyph_shapes_test; do
+for t in svg_core_test svg_translator_test avif_translator_test glyph_shapes_test \
+		HEICTranslatorTest; do
 	timeout -s KILL 180 ./$t /boot/system/add-ons/Translators/SVGTranslator \
 		> "$work/$t.out" 2>&1
 	rc=$?
@@ -60,6 +61,13 @@ time timeout -s KILL 120 translate photo.png pictures/photo.avif AVIF
 size=$(stat -c %s pictures/photo.avif 2>/dev/null || echo 0)
 [ $size -gt 100000 ] && pass "save photo.avif ($size bytes)" \
 	|| bad "save photo.avif ($size bytes)"
+
+# the same photo as HEIC, and back
+timeout -s KILL 120 translate photo.png "$work/photo.heic" image/heic
+timeout -s KILL 120 translate "$work/photo.heic" "$work/photo-heic.png" PNG
+size=$(stat -c %s "$work/photo-heic.png" 2>/dev/null || echo 0)
+[ $size -gt 100000 ] && pass "save and read photo.heic ($size bytes)" \
+	|| bad "save and read photo.heic ($size bytes)"
 
 # Tracker makes thumbnails in a thread with a small stack
 cp photo.png lion.svg icons.svg text.svg deep.svg bomb.svg blur.svg pictures/
