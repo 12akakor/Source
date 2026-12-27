@@ -329,7 +329,7 @@ keep_renaming(void*)
 static void
 test_write_while_renaming()
 {
-	int fd = open("moving", O_CREAT | O_WRONLY, 0644);
+	int fd = open("moving", O_CREAT | O_RDWR, 0644);
 	pthread_t thread;
 	sStop = false;
 	pthread_create(&thread, NULL, keep_renaming, NULL);
@@ -341,30 +341,35 @@ test_write_while_renaming()
 	}
 	printf("  %d writes failed\n", failed);
 	check(failed == 0, "write to a file while it is renamed");
-	close(fd);
 
 	// without fsync(), so that the data is only in the file cache
-	fd = open("moving", O_RDWR | O_TRUNC);
-	if (fd < 0)
-		fd = open("moved", O_RDWR | O_TRUNC);
-	int count = 0;
-	bool ok = fd >= 0;
-	end = time(NULL) + 5;
-	for (; ok && time(NULL) < end && count < 500000; count++)
-		ok = pwrite(fd, &count, sizeof(count), count * sizeof(count))
-			== (ssize_t)sizeof(count);
+	const int kPages = 1000;
+	int page[1024];
+	int written = 0;
+	int lost = 0;
+	bool ok = true;
+	end = time(NULL) + 10;
+	while (ok && time(NULL) < end) {
+		ok = ftruncate(fd, 0) == 0;
+		for (int i = 0; ok && i < kPages; i++) {
+			for (int k = 0; k < 1024; k++)
+				page[k] = written + i + 1;
+			ok = pwrite(fd, page, sizeof(page), (off_t)i * sizeof(page))
+				== (ssize_t)sizeof(page);
+		}
+		for (int i = 0; ok && i < kPages; i++) {
+			ok = pread(fd, page, sizeof(page), (off_t)i * sizeof(page))
+				== (ssize_t)sizeof(page);
+			if (page[0] != written + i + 1 || page[1023] != written + i + 1)
+				lost++;
+		}
+		written += kPages;
+	}
 	sStop = true;
 	pthread_join(thread, NULL);
-	int lost = 0;
-	for (int i = 0; ok && i < count; i++) {
-		int value;
-		if (pread(fd, &value, sizeof(value), i * sizeof(value))
-				!= (ssize_t)sizeof(value) || value != i)
-			lost++;
-	}
 	close(fd);
-	printf("  %d of %d writes lost\n", lost, count);
-	check(ok && count > 0 && lost == 0,
+	printf("  %d of %d writes lost\n", lost, written);
+	check(ok && lost == 0,
 		"nothing is lost if a file is renamed while it grows");
 }
 
