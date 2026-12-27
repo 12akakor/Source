@@ -58,8 +58,7 @@ erofs_scan_partition(int fd, partition_data* partition, void* _cookie)
 	erofs_super_block* superBlock = (erofs_super_block*)_cookie;
 
 	partition->status = B_PARTITION_VALID;
-	// Not B_PARTITION_READ_ONLY: DriveSetup could not format the partition then.
-	partition->flags |= B_PARTITION_FILE_SYSTEM;
+	partition->flags |= B_PARTITION_FILE_SYSTEM | B_PARTITION_READ_ONLY;
 	partition->content_size = (off_t)superBlock->blocks
 		<< superBlock->block_bits;
 	partition->block_size = 1 << superBlock->block_bits;
@@ -130,7 +129,7 @@ erofs_read_fs_info(fs_volume* _volume, struct fs_info* info)
 
 	info->flags = B_FS_IS_PERSISTENT | B_FS_IS_READONLY;
 	info->block_size = volume->BlockSize();
-	info->io_size = EROFS_IO_SIZE;
+	info->io_size = volume->BlockSize();
 	info->total_blocks = volume->SuperBlock().blocks;
 	info->free_blocks = 0;
 	info->total_nodes = volume->SuperBlock().inode_count;
@@ -154,6 +153,9 @@ erofs_get_vnode(fs_volume* _volume, ino_t id, fs_vnode* _node, int* _type,
 		return B_NO_MEMORY;
 
 	status_t status = inode->Init();
+	// the VFS does not check this when it mounts the volume
+	if (status == B_OK && id == volume->RootID() && !inode->IsDirectory())
+		status = B_BAD_DATA;
 	if (status != B_OK) {
 		ERROR("could not read inode %" B_PRIdINO ": %s\n", id,
 			strerror(status));
@@ -361,12 +363,13 @@ erofs_read_dir(fs_volume* _volume, fs_vnode* _node, void* _cookie,
 		status_t status = iterator->GetNext(dirent->d_name, &length, &id);
 		if (status == B_ENTRY_NOT_FOUND)
 			break;
-		if (status != B_OK) {
-			// the next call reports the error, after the entries so far
-			if (count > 0)
-				break;
-			return status;
+		if (status == B_BUFFER_OVERFLOW) {
+			if (count == 0)
+				return B_BUFFER_OVERFLOW;
+			break;
 		}
+		if (status != B_OK)
+			return status;
 
 		dirent->d_dev = volume->ID();
 		dirent->d_ino = id;

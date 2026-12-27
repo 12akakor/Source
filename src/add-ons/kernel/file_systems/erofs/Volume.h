@@ -12,9 +12,6 @@
 #include "erofs.h"
 
 
-// what programs should read at once, like for the other file systems
-#define EROFS_IO_SIZE	65536
-
 // The vnode ID is the inode's nid plus one, so that no vnode gets ID 0.
 static inline ino_t
 erofs_vnode_id(uint64 nid)

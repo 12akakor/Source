@@ -7,6 +7,7 @@
 
 #include "Inode.h"
 
+#include <limits.h>
 #include <string.h>
 
 #include <fs_cache.h>
@@ -15,9 +16,6 @@
 
 
 #define ERROR(x...) dprintf("erofs: " x)
-
-// far below OFF_MAX, so that a position plus a length always fits an off_t
-static const uint64 kMaxFileSize = (uint64)1 << 62;
 
 
 Inode::Inode(Volume* volume, ino_t id)
@@ -104,10 +102,6 @@ Inode::Init()
 		return B_NOT_SUPPORTED;
 	}
 
-	// the VFS does not check this when it mounts the volume
-	if (fID == fVolume->RootID() && !IsDirectory())
-		return B_BAD_DATA;
-
 	switch (fMode & S_IFMT) {
 		case S_IFREG:
 		case S_IFDIR:
@@ -123,11 +117,8 @@ Inode::Init()
 			return B_BAD_DATA;
 	}
 
-	if (size > kMaxFileSize)
-		return B_FILE_TOO_LARGE;
-	// the VFS needs room for a null byte
-	if (IsSymLink() && size >= B_PATH_NAME_LENGTH)
-		return B_NAME_TOO_LONG;
+	if (size > (uint64)OFF_MAX || (IsSymLink() && size > B_PATH_NAME_LENGTH))
+		return B_BAD_DATA;
 	fSize = size;
 
 	switch (EROFS_FORMAT_LAYOUT(fFormat)) {
@@ -165,7 +156,7 @@ Inode::FillStat(struct stat& stat) const
 	stat.st_gid = fGID;
 	stat.st_size = fSize;
 	stat.st_rdev = S_ISBLK(fMode) || S_ISCHR(fMode) ? fData : 0;
-	stat.st_blksize = EROFS_IO_SIZE;
+	stat.st_blksize = fVolume->BlockSize();
 	stat.st_blocks = fSize / 512 + (fSize % 512 != 0 ? 1 : 0);
 	stat.st_type = 0;
 	// EROFS only stores the modification time
