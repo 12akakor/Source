@@ -462,14 +462,6 @@ Volume::Identify(int fd, exfat_super_block* superBlock)
 
 
 
-// Without memory for a block the medium is still there, see is_media_gone().
-static status_t
-store_error(status_t status)
-{
-	return status == B_NO_MEMORY ? B_NO_MEMORY : B_IO_ERROR;
-}
-
-
 static status_t
 exfat_store_read(void* cookie, uint64 block, void* buffer, uint32 blocks)
 {
@@ -480,11 +472,10 @@ exfat_store_read(void* cookie, uint64 block, void* buffer, uint32 blocks)
 		return B_BAD_DATA;
 	uint8* out = (uint8*)buffer;
 	for (uint32 index = 0; index < blocks; index++) {
-		const void* data;
-		status_t status = block_cache_get_etc(volume->BlockCache(),
-			(off_t)(block + index), &data);
-		if (status != B_OK)
-			return store_error(status);
+		const void* data = block_cache_get(volume->BlockCache(),
+			(off_t)(block + index));
+		if (data == NULL)
+			return B_IO_ERROR;
 		memcpy(out, data, volume->BlockSize());
 		block_cache_put(volume->BlockCache(), (off_t)(block + index));
 		out += volume->BlockSize();
@@ -503,11 +494,10 @@ exfat_store_write(void* cookie, uint64 block, const void* buffer, uint32 blocks)
 		return B_BAD_DATA;
 	const uint8* in = (const uint8*)buffer;
 	for (uint32 index = 0; index < blocks; index++) {
-		void* data;
-		status_t status = block_cache_get_writable_etc(volume->BlockCache(),
-			(off_t)(block + index), -1, &data);
-		if (status != B_OK)
-			return store_error(status);
+		void* data = block_cache_get_writable(volume->BlockCache(),
+			(off_t)(block + index), -1);
+		if (data == NULL)
+			return B_IO_ERROR;
 		memcpy(data, in, volume->BlockSize());
 		block_cache_set_dirty(volume->BlockCache(), (off_t)(block + index),
 			true, -1);
@@ -652,11 +642,8 @@ Volume::SyncOpenInodes()
 				continue;
 			status_t st = exfat_commit_inode(inode, false);
 			put_vnode(fFSVolume, batch[i]);
-			if (is_media_gone(st)) {
-				dprintf("exfat: media removed while saving a file (%s), "
-					"marking read-only\n", strerror(st));
+			if (is_media_gone(st))
 				MarkReadOnly();
-			}
 			if (st != B_OK && result == B_OK)
 				result = st;
 			if (IsReadOnly())
