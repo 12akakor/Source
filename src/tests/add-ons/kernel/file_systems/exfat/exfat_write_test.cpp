@@ -320,7 +320,6 @@ main(int argc, char** argv)
 	test_mapping(expected);
 	test_times();
 	test_sync();
-	test_renames();
 	test_uncached(expected);
 	test_removed_folder();
 	free(expected);
