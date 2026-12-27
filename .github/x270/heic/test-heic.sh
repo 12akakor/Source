@@ -95,16 +95,14 @@ for name in $(cat written.txt); do
 			>/dev/null 2>&1 && pass "read back $name.heic" \
 		|| bad "read back $name.heic"
 done
-# HEIC to HEIC: not taken as a direct translation, so it goes through a bitmap
-translate -v rgb.heic "$work/again.heic" image/heic > "$work/translate.log" 2>&1
-rc=$?
+# HEIC to HEIC: Identify() must refuse it, so that it is not tried directly
+translate --verbose rgb.heic "$work/again.heic" image/heic \
+	> "$work/translate.log" 2>&1
 sed 's/^/  /' "$work/translate.log"
-grep -q "Direct translation" "$work/translate.log" \
-	&& bad "HEIC to HEIC is not a direct translation" \
-	|| pass "HEIC to HEIC is not a direct translation"
-[ $rc = 0 ] && translate "$work/again.heic" "$work/again.bits" bits >/dev/null 2>&1 \
-	&& pass "HEIC to HEIC through a bitmap" \
-	|| bad "HEIC to HEIC through a bitmap"
+grep -q "Indirect translation" "$work/translate.log" \
+	&& ! grep -q "Direct translation" "$work/translate.log" \
+	&& pass "HEIC to HEIC is refused when identifying" \
+	|| bad "HEIC to HEIC is refused when identifying"
 mimeset -F "$work/written/w-rgb.heic"
 type=$(catattr -d BEOS:TYPE "$work/written/w-rgb.heic" 2>/dev/null)
 [ "$type" = image/heic ] && pass "MIME type of a written file is image/heic" \
