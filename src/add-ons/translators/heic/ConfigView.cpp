@@ -57,8 +57,9 @@ ConfigView::ConfigView(TranslatorSettings* settings)
 	BStringView* encoder = new BStringView("encoder",
 		B_TRANSLATE("and on the HEVC encoder of gen2brain/h265"));
 	BStringView* encoderCopyright = new BStringView("encoder copyright",
-		B_UTF8_COPYRIGHT "2025 roticv, " B_UTF8_COPYRIGHT
-		"2026 Karpeles Lab Inc.");
+		B_UTF8_COPYRIGHT "2025 roticv");
+	BStringView* encoderCopyright2 = new BStringView("encoder copyright 2",
+		B_UTF8_COPYRIGHT "2026 Karpeles Lab Inc.");
 
 	fQualitySlider = new BSlider("quality", B_TRANSLATE("Output quality:"),
 		new BMessage(kMsgQuality), 1, 100, B_HORIZONTAL, B_TRIANGLE_THUMB);
@@ -85,7 +86,8 @@ ConfigView::ConfigView(TranslatorSettings* settings)
 		.Add(decoder)
 		.Add(decoderCopyright)
 		.Add(encoder)
-		.Add(encoderCopyright);
+		.Add(encoderCopyright)
+		.Add(encoderCopyright2);
 }
 
 
