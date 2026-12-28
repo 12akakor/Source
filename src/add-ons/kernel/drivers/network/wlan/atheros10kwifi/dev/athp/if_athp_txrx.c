@@ -176,6 +176,12 @@ void ath10k_txrx_tx_unref(struct ath10k_htt *htt,
 
 	trace_ath10k_txrx_tx_unref(ar, tx_done->msdu_id);
 
+	/* The key exchange fails without a message otherwise */
+	if ((msdu->m->m_flags & M_EAPOL) != 0) {
+		ath10k_warn(ar, "sent key frame, discard %d, no ack %d, success %d\n",
+		    tx_done->discard, tx_done->no_ack, tx_done->success);
+	}
+
 	if (tx_done->discard) {
 		ath10k_tx_free_pbuf(ar, msdu, 1);	/* default to being ok */
 		return;
