@@ -1006,7 +1006,12 @@ mmc_disk_init_driver(device_node* node, void** cookie)
 			}
 			unload_driver_settings(handle);
 		}
-		info->readOnly = !writeEnable;
+		// The settings cannot make a device writable that its controller
+		// driver only reads
+		uint8_t busReadOnly = 0;
+		sDeviceManager->get_attr_uint8(node, kMmcReadOnlyAttribute,
+			&busReadOnly, true);
+		info->readOnly = !writeEnable || busReadOnly != 0;
 
 		TRACE("eMMC device, RCA %u, %s addressing, %s, bus width up to %d "
 			"bits, speed up to %s, write cache %s%s\n", info->rca,

@@ -38,19 +38,19 @@
 	SoC has three: port A for SDIO (Wi-Fi), port B for the SD card slot, and
 	port C for the eMMC.
 
-	shortcut: only ports A and B are driven. The eMMC holds the vendor's
-	system and its boot loader, so port C stays untouched until the driver has
-	proven itself on SD cards.
+	The eMMC holds the vendor's system and its boot loader, so port C is
+	read-only: is_emmc_command_allowed() lets nothing through that changes what
+	is on the device or its permanent settings. No setting turns that off.
 
 	Commands go through the descriptor registers, one at a time, and the
 	controller moves the data by DMA. As in the Allwinner driver, which the
 	module glue comes from, the operation's memory is copied through one
 	uncached, physically contiguous buffer.
 
-	The pins and the card power of port B stay as the boot firmware set them
-	up. For port A the driver sets the pins and switches the Wi-Fi chip on.
-	Port A is probed once, when its bus comes up, and port B also when the
-	card detect pin changes. */
+	The pins and the card power of ports B and C stay as the boot firmware set
+	them up. For port A the driver sets the pins and switches the Wi-Fi chip on.
+	Ports A and C are probed once, when their bus comes up, and port B also
+	when the card detect pin changes. */
 
 
 #include <algorithm>
@@ -157,14 +157,17 @@ extern "C" {
 #define RESPONSE_R6		RESPONSE_R1
 #define RESPONSE_R7		RESPONSE_R1
 
-// The clock controller ("HIU"). HHI_SD_EMMC_CLK_CNTL is in the datasheet, on
-// page 76. The bits of HHI_GCLK_MPEG0 are not: 24 and 25 are from NetBSD's
-// mesongxbb_clkc.c.
+// The clock controller ("HIU"), S905X Datasheet pages 62, 75 and 76. The clock
+// of port C is in HHI_NAND_CLK_CNTL, which the datasheet does not say: that is
+// from NetBSD's mesongxbb_clkc.c.
 #define HIU_BASE				0xc883c000
 #define HIU_SIZE				0x1000
 #define HHI_GCLK_MPEG0			(0x50 * 4)
 #define GCLK_MPEG0_SD_EMMC_A	(1u << 24)
 #define GCLK_MPEG0_SD_EMMC_B	(1u << 25)
+#define GCLK_MPEG0_SD_EMMC_C	(1u << 26)
+#define HHI_NAND_CLK_CNTL		(0x97 * 4)
+#define SD_EMMC_C_CLK_SHIFT		0
 #define HHI_SD_EMMC_CLK_CNTL	(0x99 * 4)
 #define SD_EMMC_A_CLK_SHIFT		0
 #define SD_EMMC_B_CLK_SHIFT		16
@@ -209,6 +212,7 @@ extern "C" {
 
 static const phys_addr_t kPortABase = 0xd0070000;
 static const phys_addr_t kPortBBase = 0xd0072000;
+static const phys_addr_t kPortCBase = 0xd0074000;
 
 // GPIOX_6 and CARD_6 in the device tree,
 // include/dt-bindings/gpio/meson-gxl-gpio.h
@@ -253,6 +257,11 @@ struct meson_gx_mmc_device {
 	bool			hasCardDetect;
 
 	bool			IsWifiPort() const { return registers == kPortABase; }
+	bool			IsEmmcPort() const { return registers == kPortCBase; }
+	const char*		Name() const
+						{ return IsWifiPort() ? "Wi-Fi SDIO port"
+							: IsEmmcPort() ? "eMMC (read-only)"
+							: "SD card slot"; }
 };
 
 
@@ -415,8 +424,8 @@ MesonGxMmcBus::MesonGxMmcBus(const meson_gx_mmc_device& device)
 		return;
 
 	INFO("%s at %#" B_PRIx64 ", interrupt %" B_PRIu32 ", up to %" B_PRIu32
-		" Hz\n", fDevice.IsWifiPort() ? "Wi-Fi SDIO port" : "SD card slot",
-		fDevice.registers, fDevice.interrupt, fDevice.maxFrequency);
+		" Hz\n", fDevice.Name(), fDevice.registers, fDevice.interrupt,
+		fDevice.maxFrequency);
 }
 
 
@@ -459,15 +468,20 @@ MesonGxMmcBus::_EnableClocks()
 		return area;
 
 	uint32 gateBit = GCLK_MPEG0_SD_EMMC_B;
+	uint32 clockRegister = HHI_SD_EMMC_CLK_CNTL;
 	uint32 shift = SD_EMMC_B_CLK_SHIFT;
 	if (fDevice.IsWifiPort()) {
 		gateBit = GCLK_MPEG0_SD_EMMC_A;
 		shift = SD_EMMC_A_CLK_SHIFT;
+	} else if (fDevice.IsEmmcPort()) {
+		gateBit = GCLK_MPEG0_SD_EMMC_C;
+		clockRegister = HHI_NAND_CLK_CNTL;
+		shift = SD_EMMC_C_CLK_SHIFT;
 	}
 
 	MutexLocker locker(sSharedRegistersLock);
 	volatile uint32& gate = hiu[HHI_GCLK_MPEG0 / 4];
-	volatile uint32& clock = hiu[HHI_SD_EMMC_CLK_CNTL / 4];
+	volatile uint32& clock = hiu[clockRegister / 4];
 	TRACE("firmware gate %#" B_PRIx32 ", clock %#" B_PRIx32 "\n", gate, clock);
 	gate = gate | gateBit;
 	clock = (clock & ~(SD_EMMC_CLK_MASK << shift))
@@ -670,6 +684,58 @@ MesonGxMmcBus::_Wait(bigtime_t timeout)
 }
 
 
+/*!	Whether a command may go to the eMMC: only those that identify it, read
+	from it, or change its bus width and timing, which it forgets when it is
+	reset. Any other command is refused, known to this driver or not, so that
+	nothing is written, erased, locked or programmed (JEDEC 84-B51, 6.10.4).
+*/
+static constexpr bool
+is_emmc_command_allowed(uint8 command, uint32 argument, uint32 flags)
+{
+	if ((flags & CMD_WRITE) != 0)
+		return false;
+
+	switch (command) {
+		case MMC_SEND_EXT_CSD:
+		case SD_READ_MULTIPLE_BLOCKS:
+			return (flags & CMD_DATA) != 0;
+
+		case GO_IDLE_STATE:
+			// other arguments start the boot mode
+			return argument == 0;
+
+		case MMC_SWITCH:
+			// "write byte" to BUS_WIDTH [183] or HS_TIMING [185], values 0
+			// to 15
+			argument &= ~0xf00u;
+			return (flags & CMD_DATA) == 0
+				&& (argument == 0x03b70000 || argument == 0x03b90000);
+
+		case MMC_SEND_OP_COND:
+		case ALL_SEND_CID:
+		case MMC_SET_RELATIVE_ADDR:
+		case SELECT_DESELECT_CARD:
+		case SEND_CSD:
+		case SD_STOP_TRANSMISSION:
+		case SEND_STATUS:
+			return (flags & CMD_DATA) == 0;
+
+		default:
+			return false;
+	}
+}
+
+static_assert(is_emmc_command_allowed(SD_READ_MULTIPLE_BLOCKS, 0, CMD_DATA)
+	&& !is_emmc_command_allowed(SD_WRITE_MULTIPLE_BLOCKS, 0,
+		CMD_DATA | CMD_WRITE)
+	&& !is_emmc_command_allowed(SD_ERASE, 0, RESPONSE_R1B),
+	"the eMMC can be read, but not written or erased");
+static_assert(is_emmc_command_allowed(MMC_SWITCH, 0x03b70200, RESPONSE_R1B)
+	&& !is_emmc_command_allowed(MMC_SWITCH, 0x03b34800, RESPONSE_R1B)
+	&& !is_emmc_command_allowed(MMC_SWITCH, 0x03200100, RESPONSE_R1B),
+	"the bus width can be set, but not PARTITION_CONFIG or FLUSH_CACHE");
+
+
 /*!	Sends a command, and moves \a blockCount blocks between the card and the
 	buffer if it has a data phase (CMD_DATA in \a flags). \a blockSize must be
 	a power of two, unless it is a single block of at most 512 bytes.
@@ -678,6 +744,17 @@ status_t
 MesonGxMmcBus::_SendCommand(uint8 command, uint32 argument, uint32 flags,
 	uint32* response, size_t blockCount, size_t blockSize)
 {
+	// every command to the device goes through here
+	if (fDevice.IsEmmcPort()
+		&& !is_emmc_command_allowed(command, argument, flags)) {
+		// the bus manager looks for SD and SDIO cards first, which is normal
+		if (is_mmc_card_type(fCardType)) {
+			ERROR("the eMMC is read-only: refused command %u (%#" B_PRIx32
+				")\n", command, argument);
+		}
+		return B_READ_ONLY_DEVICE;
+	}
+
 	uint32 address = 0;
 	if ((flags & CMD_DATA) != 0) {
 		if ((blockSize & (blockSize - 1)) == 0) {
@@ -841,6 +918,10 @@ MesonGxMmcBus::DoIO(uint8 command, IOOperation* operation, bool offsetAsSectors)
 		status_t status = _SendCommand(command, offset / unit,
 			RESPONSE_R1 | CMD_DATA | (isWrite ? CMD_WRITE : 0), &response,
 			size / kBlockSize);
+		if (status == B_READ_ONLY_DEVICE) {
+			// refused, so there is no transfer to stop
+			return status;
+		}
 		if (status == B_OK && (response & kR1ErrorMask) != 0)
 			status = B_IO_ERROR;
 
@@ -1220,12 +1301,11 @@ meson_gx_mmc_supports_device(device_node* parent)
 		return 0.0f;
 	}
 
-	// never the eMMC, see the top of this file
 	uint64 registers;
 	uint64 size;
 	if (!fdt->get_reg(device, 0, &registers, &size))
 		return 0.0f;
-	if (registers == kPortBBase)
+	if (registers == kPortBBase || registers == kPortCBase)
 		return 1.0f;
 	return registers == kPortABase && is_wifi_port_supported(fdt, device)
 		? 1.0f : 0.0f;
@@ -1315,10 +1395,10 @@ meson_gx_mmc_register_child_devices(void* cookie)
 
 	device_attr attrs[] = {
 		{B_DEVICE_PRETTY_NAME, B_STRING_TYPE,
-			{.string = device->IsWifiPort()
-				? "Wi-Fi SDIO port" : "SD card slot"}},
+			{.string = device->Name()}},
 		{B_DEVICE_BUS, B_STRING_TYPE, {.string = "mmc"}},
 		{B_DEVICE_FIXED_CHILD, B_STRING_TYPE, {.string = MMC_BUS_MODULE_NAME}},
+		{kMmcReadOnlyAttribute, B_UINT8_TYPE, {.ui8 = device->IsEmmcPort()}},
 		// whole blocks in pieces of memory that are copied through the
 		// driver's own buffer, at most the buffer's size per transfer
 		{B_DMA_ALIGNMENT, B_UINT32_TYPE, {.ui32 = kBlockSize - 1}},
