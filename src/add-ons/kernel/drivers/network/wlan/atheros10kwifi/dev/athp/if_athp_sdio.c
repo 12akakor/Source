@@ -454,6 +454,16 @@ athp_sdio_intr(void *arg)
 	uint8_t clear[4] = {};
 	int n_current, n_next, i, err;
 
+	/*
+	 * Whoever stopped the driver also turns the chip's interrupts off, but
+	 * can't get to it on a CPU that this thread keeps busy: the interrupt
+	 * comes back as long as the chip isn't quiet.
+	 */
+	if (!sc->started || sc->failed) {
+		(void) athp_sdio_enable_intrs(sc, false);
+		return;
+	}
+
 	while (sc->started && !sc->failed) {
 		if (sdio_read_bytes(sc->func, ATHP_SDIO_HOST_INT_STATUS, &regs,
 		    sizeof(regs), true) != 0) {
