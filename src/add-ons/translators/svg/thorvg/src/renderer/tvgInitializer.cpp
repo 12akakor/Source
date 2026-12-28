@@ -94,7 +94,10 @@ bool tvg::deadlinePassed()
 Result Initializer::init(uint32_t threads)
 {
     ScopedLock lock(_key);
-    if (engineInit++ > 0) return Result::Success;
+    if (engineInit > 0) {
+        engineInit++;
+        return Result::Success;
+    }
     _started = std::chrono::steady_clock::now();
 
     if (!_buildVersionInfo(nullptr, nullptr, nullptr)) return Result::Unknown;
@@ -103,6 +106,8 @@ Result Initializer::init(uint32_t threads)
 
     // TODO: TaskScheduler would hinder multithreaded use of ThorVG.
     TaskScheduler::init(threads);
+
+    engineInit++;  //Local change: last, as the line above can throw
 
     return Result::Success;
 }

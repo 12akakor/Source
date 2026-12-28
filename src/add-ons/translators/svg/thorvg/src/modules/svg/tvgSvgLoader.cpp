@@ -1822,7 +1822,7 @@ static bool _attrParsePathNode(void* data, const char* key, const char* value)
     auto node = ctx->parser->node;
     auto path = &node->node.path;
 
-    if (STR_AS(key, "d")) _copyId(&path->path, value);  // Temporary: need to copy
+    if (STR_AS(key, "d")) _replaceId(&path->path, (value && *value != '\0') ? duplicate(value) : nullptr);  //Local change: svgSpend() counts it
     else if (STR_AS(key, "style")) return xmlParseW3CAttribute(value, strlen(value), _parseStyleAttr, ctx);
     else if (STR_AS(key, "filter")) _handleFilterAttr(ctx, node, value);
     else if (STR_AS(key, "id")) _copyId(&node->id, value);

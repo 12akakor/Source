@@ -27,9 +27,12 @@ Local changes relative to upstream:
   expand to. Without it, a document of 2 kB can use up all memory. Steps
   through lists count as well (`svgVisit()`, 256 for one node), as many
   references in a large document took minutes, and so do copies of dashes,
-  gradient stops, names, and text (`svgCopy()`, 64 bytes for one node).
+  gradient stops, names, and text (`svgCopy()`, 64 bytes for one node). The
+  data of paths, polygons, and embedded images counts each time that it is
+  copied for another node or drawn, but not when it is read.
 - `src/renderer/tvgInitializer.cpp`: `deadlinePassed()` is true 30 seconds
-  after `Initializer::init()`. Parsing and drawing both stop then.
+  after `Initializer::init()`. Parsing and drawing both stop then. `init()`
+  counts its calls only after nothing can throw anymore.
 - `src/modules/svg` and `src/renderer/tvgText.h`: text without a font, and a
   document that draws nothing and has no size, used uninitialized memory.
 - `src/modules/svg`: fonts in a document (`@font-face`) are ignored.

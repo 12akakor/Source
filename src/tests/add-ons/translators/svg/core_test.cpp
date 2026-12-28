@@ -613,8 +613,15 @@ TestLongLists()
 			== document.status, document.what);
 	}
 
-	// Only the part of a shape inside the picture shows.
+	// A map of 40 MB is large, but nothing in it is copied.
+	const std::string path = "<path fill='none' d='M1 1"
+		+ Repeat("L101.25 101.25L1.25 99.75", 4000) + "'/>";
 	SVGCore::Image image;
+	Check(Render(("<svg xmlns='http://www.w3.org/2000/svg' width='200' "
+			"height='200'>" + Repeat(path.c_str(), 400) + "</svg>").c_str(),
+			image) == SVGCore::kOk, "a large map");
+
+	// Only the part of a shape inside the picture shows.
 	Check(Render("<svg xmlns='http://www.w3.org/2000/svg' width='4' "
 		"height='4'><path fill='#f00' d='M-90000 -90000L90000 -90000L90000 2"
 		"L-90000 2z'/></svg>", image) == SVGCore::kOk,
