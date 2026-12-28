@@ -2812,6 +2812,23 @@ athp_getradiocaps(struct ieee80211com *ic, int maxchans, int *nchans,
 		    nchans, chan_list_5ghz, nitems(chan_list_5ghz),
 		    bands, cbw_flags);
 	}
+
+#ifdef __HAIKU__
+	/*
+	 * Nothing sets a regulatory domain here, and without one net80211
+	 * leaves the power limits at 0 dBm. Use the world domain of ath/regd.c
+	 * in Linux: only the channels 1 to 11 may be probed.
+	 *
+	 * shortcut: 20 dBm everywhere, use the limits of the country once
+	 * there is a setting for it.
+	 */
+	for (int i = 0; i < *nchans; i++) {
+		chans[i].ic_maxregpower = 20;
+		chans[i].ic_maxpower = 2 * chans[i].ic_maxregpower;
+		if (chans[i].ic_freq > 2462)
+			chans[i].ic_flags |= IEEE80211_CHAN_PASSIVE;
+	}
+#endif
 }
 
 static void

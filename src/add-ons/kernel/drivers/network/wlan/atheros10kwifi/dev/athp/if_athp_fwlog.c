@@ -1476,6 +1476,12 @@ static void ath10k_fwlog_parse_msg(struct ath10k *ar, u8 *data, int len)
 	u16 length;
 	u32 dropped;
 
+	/* the TLV firmware puts the header of a byte array in front */
+	if (ar->wmi.op_version == ATH10K_FW_WMI_OP_VERSION_TLV) {
+		data += sizeof(struct wmi_tlv);
+		len -= sizeof(struct wmi_tlv);
+	}
+
 	if (len < 4) {
 		return;
 	}
@@ -1492,7 +1498,7 @@ static void ath10k_fwlog_parse_msg(struct ath10k *ar, u8 *data, int len)
 	buffer = (u32 *)data;
 	length = (len >> 2);
 
-	while (count < length) {
+	while (count + 1 < length) {
 
 		debugid = FW_DBGLOG_GET_DBGID(buffer[count + 1]);
 		moduleid = FW_DBGLOG_GET_MODULEID(buffer[count + 1]);
@@ -1500,7 +1506,8 @@ static void ath10k_fwlog_parse_msg(struct ath10k *ar, u8 *data, int len)
 		numargs = FW_DBGLOG_GET_NUMARGS(buffer[count + 1]);
 		timestamp = FW_DBGLOG_GET_TIME_STAMP(buffer[count]);
 
-		if (moduleid >= WLAN_MODULE_ID_MAX)
+		if (moduleid >= WLAN_MODULE_ID_MAX ||
+		    count + 2 + numargs > length)
 			return;
 
 		if (moduleid > 63)
@@ -1556,6 +1563,7 @@ ath10k_handle_fwlog_msg(struct ath10k *ar, struct athp_buf *skb)
 	ATHP_FWLOG_LOCK(ar);
 
 	if (ar->fwlog_tx_queue_len > ATH10K_FWLOG_MAX_EVT_QUEUE) {
+		ATHP_FWLOG_UNLOCK(ar);
 		ath10k_warn(ar, "reached fwlog queue limit\n");
 		athp_freebuf(ar, &ar->buf_rx, skb);
 		return;
