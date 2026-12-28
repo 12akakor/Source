@@ -2188,6 +2188,7 @@ static void ath10k_htt_rx_sec_ind_hl(struct ath10k *ar,
 static void ath10k_htt_rx_handler_hl(struct ath10k_htt *htt,
 				     struct athp_buf *skb)
 {
+	static const u8 eapol_llc[] = {0xaa, 0xaa, 0x03, 0, 0, 0, 0x88, 0x8e};
 	struct ath10k *ar = htt->ar;
 	struct ieee80211_rx_stats *status = &htt->rx_status;
 	struct htt_rx_indication_hl *rx;
@@ -2218,7 +2219,11 @@ static void ath10k_htt_rx_handler_hl(struct ath10k_htt *htt,
 	offset += num_mpdu_ranges * sizeof(rx->mpdu_ranges[0]);
 	rx_desc = (struct htt_hl_rx_desc *)(data + offset);
 	offset += rx->fw_desc.len;
-	if (num_mpdu_ranges == 0 || rx->fw_desc.len < sizeof(*rx_desc)
+	/*
+	 * A frame that was not encrypted can have a descriptor of just "info".
+	 * With the frame behind it, all of *rx_desc is still in the message.
+	 */
+	if (num_mpdu_ranges == 0 || rx->fw_desc.len < sizeof(rx_desc->info)
 	    || len < offset + sizeof(*wh))
 		goto invalid;
 	wh = (struct ieee80211_frame *)(data + offset);
@@ -2253,6 +2258,11 @@ static void ath10k_htt_rx_handler_hl(struct ath10k_htt *htt,
 	    && (sec_type == HTT_SECURITY_AES_CCMP
 		|| sec_type == HTT_SECURITY_TKIP
 		|| sec_type == HTT_SECURITY_TKIP_NOMIC);
+	if (has_pn
+	    && rx->fw_desc.len < offsetof(struct htt_hl_rx_desc, pn_95_64)) {
+		ATHP_DATA_UNLOCK(ar);
+		goto invalid;
+	}
 	add_iv = has_pn && tid < WME_NUM_TID && IEEE80211_HAS_PROT(wh)
 	    && (info & HTT_RX_DESC_HL_INFO_MCAST_BCAST) == 0;
 	if (has_pn && !add_iv) {
@@ -2348,12 +2358,21 @@ static void ath10k_htt_rx_handler_hl(struct ath10k_htt *htt,
 		iv[7] = pn >> 40;
 	}
 
+	/* The key exchange fails without a message otherwise */
+	if (len >= offset + hdr_len + sizeof(eapol_llc)
+	    && memcmp(data + offset + hdr_len, eapol_llc,
+		sizeof(eapol_llc)) == 0) {
+		ath10k_warn(ar, "received key frame, length %zu, tid %d\n",
+		    len - offset - hdr_len, tid);
+	}
+
 	m_adj(skb->m, offset);
 	ath10k_process_rx(ar, status, skb);
 	return;
 
 invalid:
-	ath10k_warn(ar, "invalid htt rx message, length %zu\n", len);
+	ath10k_warn(ar, "invalid htt rx message, length %zu, header %zu\n",
+	    len, offset);
 drop:
 	athp_freebuf(ar, &ar->buf_rx, skb);
 }

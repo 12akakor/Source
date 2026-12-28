@@ -174,11 +174,14 @@ AddNewDriversToPackage disk scsi :
 	;
 AddNewDriversToPackage disk virtual :
 	ram_disk
-	virtio_block@x86_64,arm,arm64,riscv64
+	virtio_block@x86,x86_64,arm,arm64,riscv64
 	;
 AddNewDriversToPackage gpio :
 	baytrail_gpio@x86,x86_64
 	mars_status_led@riscv64
+	;
+AddNewDriversToPackage gpu :
+	meson_mali@arm64
 	;
 AddNewDriversToPackage graphics :
 	hyperv_video@x86,x86_64,arm64
@@ -215,6 +218,7 @@ AddNewDriversToPackage display :
 	;
 AddNewDriversToPackage audio hmulti :
 	amd_acp@x86,x86_64
+	tegra_audio@arm
 	intel_lpe@x86,x86_64
 #	virtio_sound
 	jh7110_i2stx@riscv64
@@ -458,7 +462,7 @@ AddBootModuleSymlinksToPackage
 	<usb>uhci
 	<usb>xhci
 	virtio
-	virtio_block@x86_64,arm,arm64,riscv64
+	virtio_block@x86,x86_64,arm,arm64,riscv64
 	virtio_mmio@arm,arm64,riscv64
 	virtio_pci
 	virtio_scsi
