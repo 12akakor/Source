@@ -238,7 +238,7 @@ static int ath10k_wait_for_peer_common(struct ath10k *ar, int vdev_id,
 {
 	int interval, ret;
 
-	interval = ticks + ((3 * hz) / 1000);
+	interval = ticks + 3 * hz;
 
 	ret = 0;
 	while (! ieee80211_time_after(ticks, interval)) {
