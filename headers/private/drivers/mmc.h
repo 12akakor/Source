@@ -263,6 +263,10 @@ is_mmc_card_type(card_type type)
 const char* const kMmcRcaAttribute = "mmc/rca";
 const char* const kMmcTypeAttribute = "mmc/type";
 
+// Attribute of the bus node: uint8, not 0 if the controller driver refuses to
+// write to the device. May be missing.
+const char* const kMmcReadOnlyAttribute = "mmc/read_only";
+
 // Device attributes of an SDIO function
 const char* const kSdioFunctionAttribute = "sdio/function";
 	// uint8, the function number, 1 to 7
