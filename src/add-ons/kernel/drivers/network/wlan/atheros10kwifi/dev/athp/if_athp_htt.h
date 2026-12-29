@@ -218,6 +218,10 @@ struct ath10k_htt {
 	 * in batches to reduce cache stalls */
 	struct task txrx_compl_task;
 
+	/* Passes on frames that wait too long for a missing one */
+	struct timeout_task rx_age_task;
+	bool rx_age_armed;	/* protected by htt rx lock */
+
 	/* protects access to the tx completion queue */
 	struct mtx tx_comp_lock;
 	char tx_comp_lock_buf[16];

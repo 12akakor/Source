@@ -101,6 +101,10 @@ MALLOC_DECLARE(M_ATHPDEV);
 
 static int ath10k_htt_rx_get_csum_state(struct athp_buf *skb);
 static void ath10k_htt_txrx_compl_task(void *arg, int npending);
+static void ath10k_htt_rx_age_task(void *arg, int npending);
+
+/* A bit more than net80211 lets a frame wait for a missing one (100 ms) */
+#define	ATHP_HTT_RX_AGE_MSEC	110
 static void ath10k_htt_rx_ring_refill_retry(void *arg);
 
 #define	SKB_RX_HASH(skb)		(((skb) >> 6) & (ATHP_RX_SKB_HASH_BUCKET_COUNT-1))
@@ -342,6 +346,7 @@ ath10k_htt_rx_free_drain(struct ath10k_htt *htt)
 
 	taskqueue_drain(ar->workqueue, &htt->rx_replenish_task);
 	taskqueue_drain(ar->workqueue, &htt->txrx_compl_task);
+	taskqueue_drain_timeout(ar->workqueue, &htt->rx_age_task);
 }
 
 void
@@ -805,7 +810,10 @@ int ath10k_htt_rx_alloc(struct ath10k_htt *htt)
 		TAILQ_INIT(&htt->rx_in_ord_compl_q);
 
 		TASK_INIT(&htt->txrx_compl_task, 0, ath10k_htt_txrx_compl_task, htt);
+		TIMEOUT_TASK_INIT(ar->workqueue, &htt->rx_age_task, 0,
+		    ath10k_htt_rx_age_task, htt);
 	}
+	htt->rx_age_armed = false;
 	htt->rx_is_init = 1;
 
 	ath10k_dbg(ar, ATH10K_DBG_BOOT, "htt rx ring size %d fill_level %d\n",
@@ -3007,6 +3015,45 @@ void ath10k_htt_t2h_msg_handler(struct ath10k *ar, struct athp_buf *skb)
 	athp_freebuf(ar, &ar->buf_rx, skb);
 }
 
+static void
+ath10k_htt_rx_age_node(void *arg, struct ieee80211_node *ni)
+{
+	struct ath10k_htt *htt = arg;
+	int tid;
+
+	if ((ni->ni_flags & IEEE80211_NODE_HT) == 0)
+		return;
+	ieee80211_ht_node_age(ni);
+	for (tid = 0; tid < WME_NUM_TID; tid++) {
+		if (ni->ni_rx_ampdu[tid].rxa_qframes != 0)
+			htt->rx_age_armed = true;
+	}
+}
+
+/*
+ * net80211 only looks for frames that wait too long when the next one comes
+ * in. When all that was sent waits for the same missing frame there is no next
+ * one, until the sender gives up and starts again slowly.
+ */
+static void
+ath10k_htt_rx_age_task(void *arg, int npending)
+{
+	struct ath10k_htt *htt = arg;
+	struct ath10k *ar = htt->ar;
+	struct epoch_tracker et;
+
+	ATHP_HTT_RX_LOCK(htt);
+	htt->rx_age_armed = false;
+	NET_EPOCH_ENTER(et);
+	ieee80211_iterate_nodes(&ar->sc_ic.ic_sta, ath10k_htt_rx_age_node, htt);
+	NET_EPOCH_EXIT(et);
+	if (htt->rx_age_armed) {
+		taskqueue_enqueue_timeout(ar->workqueue, &htt->rx_age_task,
+		    MSEC_2_TICKS(ATHP_HTT_RX_AGE_MSEC));
+	}
+	ATHP_HTT_RX_UNLOCK(htt);
+}
+
 static void ath10k_htt_txrx_compl_task(void *arg, int npending)
 {
 	struct ath10k_htt *htt = arg;
@@ -3043,6 +3090,11 @@ static void ath10k_htt_txrx_compl_task(void *arg, int npending)
 	ATHP_HTT_RX_COMP_UNLOCK(htt);
 
 	ATHP_HTT_RX_LOCK(htt);
+	if (!TAILQ_EMPTY(&ah) && !htt->rx_age_armed) {
+		htt->rx_age_armed = true;
+		taskqueue_enqueue_timeout(ar->workqueue, &htt->rx_age_task,
+		    MSEC_2_TICKS(ATHP_HTT_RX_AGE_MSEC));
+	}
 	while ((skb = TAILQ_FIRST(&ah))) {
 		TAILQ_REMOVE(&ah, skb, next);
 		resp = (struct htt_resp *)mbuf_skb_data(skb->m);
