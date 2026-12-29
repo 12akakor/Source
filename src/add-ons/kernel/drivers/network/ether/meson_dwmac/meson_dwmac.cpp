@@ -1023,8 +1023,14 @@ meson_dwmac_shutdown(bool reboot, void* _info)
 	stop_link_thread(info);
 	info->linkUp = false;
 		// nothing is sent any more
+	power_off_log("reading PHY register 0\n");
+	power_off_log("PHY register 0: %#x\n", phy_read(info, MII_BMCR));
+	power_off_log("reading PHY register 1\n");
+	power_off_log("PHY register 1: %#x\n", phy_read(info, MII_BMSR));
 	reset_controller(info);
 	phy_write(info, MII_BMCR, BMCR_POWER_DOWN);
+	power_off_log("PHY register 0 after power down: %#x\n",
+		phy_read(info, MII_BMCR));
 }
 
 

@@ -5,7 +5,14 @@
  */
 
 
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
 #include <kernel.h>
+#include <real_time_clock.h>
 #include <smp.h>
 #include <syscalls.h>
 #include <team.h>
@@ -90,6 +97,28 @@ unregister_kernel_shutdown_hook(kernel_shutdown_hook hook, void* cookie)
 		snooze(1000);
 
 	return status;
+}
+
+
+/*!	Test cards only. Writes a line to /var/log/power_off and to the card, before
+	it returns: whatever comes next may crash the machine. Errors are ignored.
+*/
+void
+power_off_log(const char* format, ...)
+{
+	char line[128];
+	va_list args;
+	va_start(args, format);
+	vsnprintf(line, sizeof(line), format, args);
+	va_end(args);
+	dprintf("power off: %s", line);
+
+	int fd = open("/var/log/power_off", O_WRONLY | O_CREAT | O_APPEND, 0644);
+	if (fd < 0)
+		return;
+	write(fd, line, strlen(line));
+	close(fd);
+	sync();
 }
 
 
@@ -181,7 +210,11 @@ system_shutdown(bool reboot)
 
 	// Give kernel drivers a chance to quiesce hardware DMA and device state
 	// before ACPI/firmware reset or power-off.
+	if (!reboot)
+		power_off_log("start, time %lu\n", (unsigned long)real_time_clock());
 	run_shutdown_hooks(reboot);
+	if (!reboot)
+		power_off_log("the drivers are done\n");
 
 	status_t status = arch_cpu_shutdown(reboot);
 	// If firmware shutdown returns (e.g. ACPI power-off unsupported), notify
