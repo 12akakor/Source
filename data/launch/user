@@ -64,8 +64,7 @@ target desktop {
 
 	job update-time {
 		launch /system/preferences/Time --update
-		# on by default: the file does not exist before Time has run
-		if not setting ~/config/settings/networktime\ settings "synchronize at boot" false
+		if setting ~/config/settings/networktime\ settings "synchronize at boot"
 		on network_available
 	}
 
