@@ -11,6 +11,7 @@
 #include <boot/kernel_args.h>
 #include <commpage.h>
 #include <cpu.h>
+#include <debug.h>
 #include <elf.h>
 #include <lock.h>
 #include <smp.h>
@@ -38,6 +39,10 @@ extern void* gFDT;
 
 
 static uint32 sPsciConduit = 0;
+
+// the debug syslog buffer, which the next start can read
+static addr_t sSyslogStart = 0;
+static addr_t sSyslogEnd = 0;
 
 
 // CTR_EL0, read once: reading it traps to the hypervisor on some hosts.
@@ -118,6 +123,12 @@ status_t
 arch_cpu_init(kernel_args *args)
 {
 	sPsciConduit = args->arch_args.psci_conduit;
+	if (args->keep_debug_output_buffer) {
+		sSyslogEnd = (addr_t)args->debug_output.Pointer() + args->debug_size;
+		// its signature is in front of it
+		sSyslogStart = ROUNDDOWN((addr_t)args->debug_output.Pointer(),
+			B_PAGE_SIZE);
+	}
 	dprintf("arm64: CTR_EL0 %#" B_PRIx64 "\n", read_ctr_el0());
 
 	for (uint32 i = 0; i < args->num_cpus; i++) {
@@ -142,6 +153,25 @@ status_t
 arch_cpu_init_post_modules(kernel_args *args)
 {
 	return B_OK;
+}
+
+
+/*!	Logs \a message and writes the syslog buffer from the caches to memory, so
+	that it is still there after a restart.
+*/
+static void
+log_to_memory(const char* message, uint32 function, uint32 result)
+{
+	// With interrupts off, the other CPUs may have been stopped while holding
+	// a lock that dprintf() needs.
+	void (*print)(const char*, ...)
+		= are_interrupts_enabled() ? &dprintf : &kprintf_unfiltered;
+	print("%s (%#" B_PRIx32 ", %#" B_PRIx32 ")\n", message, function, result);
+
+	const addr_t lineSize = 4 << ((read_ctr_el0() >> 16) & 0xf);
+	for (addr_t line = sSyslogStart; line < sSyslogEnd; line += lineSize)
+		asm volatile("dc cvac, %0" : : "r" (line) : "memory");
+	asm volatile("dsb sy" : : : "memory");
 }
 
 
@@ -171,6 +201,8 @@ firmware_call(uint32 function, uint64 argument)
 			break;
 	}
 #undef FIRMWARE_CALL
+
+	log_to_memory("the firmware returned", function, x0);
 }
 
 
@@ -178,6 +210,11 @@ firmware_call(uint32 function, uint64 argument)
 static void
 power_off()
 {
+	log_to_memory("power off: calling the firmware", PSCI_SYSTEM_OFF, 0);
+	// If the machine restarts before this is over, the firmware calls are not
+	// the cause.
+	spin(5000000);
+
 	if (gFDT != NULL && fdt_node_check_compatible(gFDT, 0, "amlogic,s905x") == 0)
 		firmware_call(MESON_POWER_OFF, 1);
 	firmware_call(PSCI_SYSTEM_OFF, 0);
@@ -210,6 +247,7 @@ arch_cpu_shutdown(bool reboot)
 {
 	// The firmware does not return if it did what was asked.
 	if (reboot) {
+		log_to_memory("restart: calling the firmware", PSCI_SYSTEM_RESET, 0);
 		firmware_call(PSCI_SYSTEM_RESET, 0);
 	} else if (!are_interrupts_enabled()) {
 		// The kernel debugger: it has stopped the other CPUs, and can't move to
