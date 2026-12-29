@@ -203,7 +203,15 @@ init()
 		INFO("%" B_PRIu32 " MHz, %" B_PRIu32 " mV%s\n", megahertz(i),
 			sPoints[i].millivolts, i == bootPoint ? " (now)" : "");
 	}
+
+	// The firmware also lists clocks that it does not run at: on a Beelink Mini
+	// MXIII II, 1536, 1752, and 2016 MHz have the voltage of 1416 MHz, and at
+	// 2016 MHz the cycle counter measures 1416 MHz.
 	sHighest = count - 1;
+	while (sHighest > 0
+		&& sPoints[sHighest - 1].millivolts == sPoints[sHighest].millivolts) {
+		sHighest--;
+	}
 	sBootPoint = bootPoint;
 	sLowLatencyFloor = 0;
 	while (sPoints[sLowLatencyFloor].hertz < sPoints[sHighest].hertz / 2)
