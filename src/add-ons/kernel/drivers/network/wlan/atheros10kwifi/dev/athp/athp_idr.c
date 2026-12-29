@@ -577,7 +577,7 @@ idr_alloc_cyclic(struct idr *idr, void *ptr, int start, int end, int gfp_mask)
 }
 
 static int
-idr_for_each_layer(struct idr_layer *il, int layer,
+idr_for_each_layer(struct idr_layer *il, int layer, int base,
     int (*f)(int id, void *p, void *data), void *data)
 {
 	int i, err;
@@ -588,7 +588,7 @@ idr_for_each_layer(struct idr_layer *il, int layer,
 		for (i = 0; i < IDR_SIZE; i++) {
 			if (il->ary[i] == NULL)
 				continue;
-			err = f(i, il->ary[i],  data);
+			err = f(base | i, il->ary[i],  data);
 			if (err)
 				return (err);
 		}
@@ -597,7 +597,8 @@ idr_for_each_layer(struct idr_layer *il, int layer,
 	for (i = 0; i < IDR_SIZE; i++) {
 		if (il->ary[i] == NULL)
 			continue;
-		err = idr_for_each_layer(il->ary[i], layer - 1, f, data);
+		err = idr_for_each_layer(il->ary[i], layer - 1,
+		    (base | i) << IDR_BITS, f, data);
 		if (err)
 			return (err);
 	}
@@ -608,7 +609,7 @@ idr_for_each_layer(struct idr_layer *il, int layer,
 int
 idr_for_each(struct idr *idp, int (*f)(int id, void *p, void *data), void *data)
 {
-	return (idr_for_each_layer(idp->top, idp->layers - 1, f, data));
+	return (idr_for_each_layer(idp->top, idp->layers - 1, 0, f, data));
 }
 
 int

@@ -1249,10 +1249,6 @@ ath10k_init_uart(struct ath10k *ar)
 
 /*
  * Tell the firmware how the host uses the SDIO mailbox.
- *
- * shortcut: the firmware reports every frame it has sent, set
- * HI_ACS_FLAGS_SDIO_REDUCE_TX_COMPL_SET and do credits for HTT frames as Linux
- * does when transmitting is too slow.
  */
 static int
 ath10k_init_sdio(struct ath10k *ar)
@@ -1272,9 +1268,9 @@ ath10k_init_sdio(struct ath10k *ar)
 	ret = ath10k_bmi_read32(ar, hi_acs_flags, &param);
 	if (ret)
 		return ret;
-	param |= HI_ACS_FLAGS_SDIO_SWAP_MAILBOX_SET;
-	param &= ~(HI_ACS_FLAGS_SDIO_REDUCE_TX_COMPL_SET |
-	    HI_ACS_FLAGS_ALT_DATA_CREDIT_SIZE);
+	param |= HI_ACS_FLAGS_SDIO_SWAP_MAILBOX_SET |
+	    HI_ACS_FLAGS_SDIO_REDUCE_TX_COMPL_SET;
+	param &= ~HI_ACS_FLAGS_ALT_DATA_CREDIT_SIZE;
 	ret = ath10k_bmi_write32(ar, hi_acs_flags, param);
 	if (ret)
 		return ret;
