@@ -1,20 +1,11 @@
-# Tests the hybrid boot path: a 32-bit EFI loader (BOOTIA32.EFI) that loads
-# and starts a 64-bit kernel, as needed on 64-bit Atom tablets and early Intel
-# Macs that only have 32-bit UEFI firmware.
+# Builds a USB test image that leaves the disks inside the computer alone.
 #
-# Two builds are combined:
-#   x86_gcc2h  provides esp.image, the EFI system partition with the 32-bit
-#              haiku_loader.efi as BOOTIA32.EFI
-#   x86_64     provides the 64-bit system image, which holds the 64-bit kernel
-# QEMU then boots both with 32-bit OVMF firmware on a 64-bit CPU, which is the
-# same situation as on the tablet.
-#
-# Runs on GitHub-hosted runners only and has no secrets. It is started by hand
-# or by a push to the hybrid-boot-efi branch, and never by pull_request: the
-# pr-gate workflow stays the only pull request trigger.
-#
-# Prerequisite: the cross-compiler images from toolchain.yml must exist and be
-# public, for the owner named below.
+# The image has a GPT with a FAT32 EFI system partition, because the Installer
+# only offers those for its EFI loader. It holds the 64-bit loader and the
+# 32-bit one. All disk controllers but USB are blocked in the packages
+# settings (.github/usb-only/packages), so that the system cannot see an
+# internal disk. QEMU boots the image from USB with internal disks present, and
+# the job fails when one of those has changed.
 name: hybrid-boot
 
 on:
@@ -109,6 +100,9 @@ jobs:
           HAIKU_IMAGE_LABEL = "RenkuOS" ;
           HAIKU_REVISION = "${REV}" ;
           RENKUOS_BUILD = "${BUILD}" ;
+          # Hide the disks inside the computer, see the comment in the file.
+          SEARCH on <usb-only>packages = [ FDirName \$(HAIKU_TOP) .github usb-only ] ;
+          AddFilesToHaikuImage system settings : <usb-only>packages ;
           EOF
           echo "HAIKU_REVISION=${REV}" >> "$GITHUB_ENV"
           echo "HAIKU_IMAGE_LABEL=RenkuOS" >> "$GITHUB_ENV"
@@ -197,7 +191,7 @@ jobs:
           compression-level: 1
 
   boot:
-    name: boot 32-bit EFI, 64-bit kernel
+    name: boot from USB, internal disks untouched
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -207,222 +201,91 @@ jobs:
           pattern: hybrid-*
           path: images
 
-      - name: Install QEMU and 32-bit OVMF
+      - name: Install QEMU and OVMF
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 ovmf-ia32 mtools
-          qemu-system-x86_64 --version | head -1
+          sudo apt-get install -y -qq qemu-system-x86 ovmf ovmf-ia32 mtools \
+            dosfstools gdisk socat netpbm
           dpkg -L ovmf-ia32 | tee ovmf-files.txt
 
-      - name: Boot and watch the serial console
+      - name: Build the USB image
         run: |
-          set -uo pipefail
-          ESP="$(find images -name esp.image | head -1)"
+          set -euo pipefail
           SYS="$(find images -name system64.image | head -1)"
-          if [ -z "${ESP}" ] || [ -z "${SYS}" ]; then
-            echo "::error::missing image(s)"; find images -type f; exit 1
-          fi
-
-          # Prefer the plain firmware over the Secure Boot variant, which needs
-          # SMM support from the machine.
-          CODE="$(grep -E 'OVMF.*CODE.*\.fd$' ovmf-files.txt | grep -vi secboot | head -1)"
-          VARS="$(grep -E 'OVMF.*VARS.*\.fd$' ovmf-files.txt | grep -vi 'ms\|snakeoil' | head -1)"
-          if [ -z "${CODE}" ] || [ -z "${VARS}" ]; then
-            echo "::error::no suitable 32-bit OVMF firmware found, see ovmf-files.txt"
-            exit 1
-          fi
-          cp "${VARS}" vars.fd
-          echo "Firmware: ${CODE}"
-
-          : > serial.log
-          # A 64-bit CPU with 32-bit firmware: the mixed-mode situation.
-          qemu-system-x86_64 \
-            -machine q35 -cpu qemu64 -smp 4 \
-            -accel tcg \
-            -m 2048 \
-            -drive if=pflash,format=raw,readonly=on,file="${CODE}" \
-            -drive if=pflash,format=raw,file=vars.fd \
-            -drive file="${ESP}",format=raw,if=ide,index=0,snapshot=on \
-            -drive file="${SYS}",format=raw,if=ide,index=1,snapshot=on \
-            -display none \
-            -serial file:serial.log \
-            -no-reboot &
-          QEMU=$!
-          trap "kill ${QEMU} 2>/dev/null || true" EXIT
-
-          fail_re='Kernel Debugging Land|^PANIC:|error starting "'
-          banner='Haiku revision:'
-          elapsed=0
-          while :; do
-            if grep -qF "${banner}" serial.log 2>/dev/null; then
-              echo "64-bit kernel from a 32-bit loader reached the kernel banner after ${elapsed}s."
-              sleep 30
-              if grep -qE "${fail_re}" serial.log; then
-                echo "::error::Kernel failed after the banner"; exit 1
-              fi
-              exit 0
-            fi
-            if grep -qE "${fail_re}" serial.log 2>/dev/null; then
-              echo "::error::Guest failed:"; grep -nE "${fail_re}" serial.log | head; exit 1
-            fi
-            if ! kill -0 "${QEMU}" 2>/dev/null; then
-              echo "::error::QEMU exited after ${elapsed}s"; exit 1
-            fi
-            if [ "${elapsed}" -ge 300 ]; then
-              echo "::error::No kernel banner within 300s"; exit 1
-            fi
-            sleep 5
-            elapsed=$(( elapsed + 5 ))
-          done
-
-      # One disk image for a USB stick: an MBR with the EFI system partition
-      # (type 0xef) and the Haiku BFS volume (type 0xeb), the same layout that
-      # Haiku's own anyboot image uses. It is booted once in QEMU as a single
-      # disk, so what ends up on the stick has been tried.
-      - name: Build and boot the combined USB image
-        run: |
-          set -uo pipefail
-          ESP="$(find images -name esp.image | head -1)"
-          SYS="$(find images -name system64.image | head -1)"
-          CODE="$(grep -E 'OVMF.*CODE.*\.fd$' ovmf-files.txt | grep -vi secboot | head -1)"
-          VARS="$(grep -E 'OVMF.*VARS.*\.fd$' ovmf-files.txt | grep -vi 'ms\|snakeoil' | head -1)"
-
-          ALIGN=2048   # 1 MiB in 512 byte sectors
-          ESP_SECT=$(( ($(stat -c %s "${ESP}") + 511) / 512 ))
-          SYS_SECT=$(( ($(stat -c %s "${SYS}") + 511) / 512 ))
-          START1=${ALIGN}
-          START2=$(( (START1 + ESP_SECT + ALIGN - 1) / ALIGN * ALIGN ))
-          TOTAL=$(( START2 + SYS_SECT + ALIGN ))
-
+          truncate -s 64M esp.img
+          mkfs.fat -F 32 -s 1 -n RENKU-ESP esp.img
+          mmd -i esp.img ::EFI ::EFI/BOOT
+          mcopy -i esp.img "$(find images -name haiku_loader64.efi | head -1)" ::EFI/BOOT/BOOTX64.EFI
+          mcopy -i esp.img "$(find images -name haiku_loader.efi | head -1)" ::EFI/BOOT/BOOTIA32.EFI
+          MIB=$(( ($(stat -c %s "${SYS}") + 1048575) / 1048576 ))
           mkdir -p usb
-          truncate -s $(( TOTAL * 512 )) usb/hybrid-usb.img
-          sfdisk --quiet usb/hybrid-usb.img <<EOF
-          label: dos
-          start=${START1}, size=${ESP_SECT}, type=ef, bootable
-          start=${START2}, size=${SYS_SECT}, type=eb
-          EOF
-          dd if="${ESP}" of=usb/hybrid-usb.img bs=512 seek=${START1} conv=notrunc status=none
-          dd if="${SYS}" of=usb/hybrid-usb.img bs=512 seek=${START2} conv=notrunc status=none
+          truncate -s $(( MIB + 66 ))M usb/hybrid-usb.img
+          sgdisk -n1:1M:+64M -t1:ef00 -c1:"RenkuOS EFI" \
+            -n2:65M:+${MIB}M -t2:42465331-3BA3-10F1-802A-4861696B7521 -c2:RenkuOS \
+            usb/hybrid-usb.img
+          dd if=esp.img of=usb/hybrid-usb.img bs=1M seek=1 conv=notrunc status=none
+          dd if="${SYS}" of=usb/hybrid-usb.img bs=1M seek=65 conv=notrunc status=none
+          { echo '```'; sgdisk -p usb/hybrid-usb.img; mdir -/ -i usb/hybrid-usb.img@@1M ::
+            echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
 
-          # Also offer the native 64-bit loader, for firmware that only runs
-          # 64-bit images (it ignores BOOTIA32.EFI).
-          LOADER64="$(find images -name haiku_loader64.efi | head -1)"
-          if [ -z "${LOADER64}" ]; then
-            echo "::error::haiku_loader64.efi is missing"; exit 1
-          fi
-          mcopy -i "usb/hybrid-usb.img@@$(( START1 * 512 ))" "${LOADER64}" ::EFI/BOOT/BOOTX64.EFI
-
-          sfdisk -l usb/hybrid-usb.img
-
-          # Show what the firmware will find: the files of the EFI system
-          # partition inside the final image. A 32-bit firmware boots
-          # EFI/BOOT/BOOTIA32.EFI.
-          {
-            echo "### contents of the EFI partition in hybrid-usb.img"
-            echo '```'
-            sfdisk -l usb/hybrid-usb.img
-            echo
-            mdir -/ -i "usb/hybrid-usb.img@@$(( START1 * 512 ))" :: 2>&1
-            echo '```'
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-          if ! mdir -i "usb/hybrid-usb.img@@$(( START1 * 512 ))" ::EFI/BOOT/BOOTIA32.EFI >/dev/null 2>&1; then
-            echo "::error::EFI/BOOT/BOOTIA32.EFI is missing from the EFI partition"
-            exit 1
-          fi
-
-          cp "${VARS}" vars2.fd
-          : > serial-combined.log
-          qemu-system-x86_64 \
-            -machine q35 -cpu qemu64 -smp 4 -accel tcg -m 2048 \
-            -drive if=pflash,format=raw,readonly=on,file="${CODE}" \
-            -drive if=pflash,format=raw,file=vars2.fd \
-            -drive file=usb/hybrid-usb.img,format=raw,if=ide,snapshot=on \
-            -display none -serial file:serial-combined.log -no-reboot \
-            -monitor unix:mon.sock,server,nowait &
-          QEMU=$!
-          trap "kill ${QEMU} 2>/dev/null || true" EXIT
-
-          elapsed=0
-          while ! grep -qF 'Haiku revision:' serial-combined.log 2>/dev/null; do
-            if ! kill -0 "${QEMU}" 2>/dev/null || [ "${elapsed}" -ge 300 ]; then
-              echo "::error::The combined image did not reach the kernel banner"
-              tail -30 serial-combined.log
-              exit 1
-            fi
-            sleep 5
-            elapsed=$(( elapsed + 5 ))
-          done
-          echo "Combined image reached the kernel banner after ${elapsed}s."
-
-          # Look at the guest screen a while after the banner: does the
-          # desktop (or the first boot prompt) come up?
-          mkdir -p screens
-          shot() {
-            python3 - "$1" <<'PY'
-          import socket, sys, time, zlib, struct
-          name = sys.argv[1]
-          s = socket.socket(socket.AF_UNIX)
-          s.connect("mon.sock")
-          time.sleep(1)
-          s.sendall(("screendump screens/%s.ppm\n" % name).encode())
-          time.sleep(3)
-          d = open("screens/%s.ppm" % name, "rb").read()
-          # binary PPM (P6) to PNG
-          parts = d.split(None, 4)
-          w, h = int(parts[1]), int(parts[2])
-          px = d[len(d) - w * h * 3:]
-          raw = b"".join(b"\x00" + px[y * w * 3:(y + 1) * w * 3] for y in range(h))
-          def chunk(t, c):
-              b = t + c
-              return struct.pack(">I", len(c)) + b + struct.pack(">I", zlib.crc32(b))
-          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
-          open("screens/%s.png" % name, "wb").write(png)
-          print("screenshot", name, w, h)
-          PY
-          }
-          sleep 90
-          shot after-90s
-          sleep 150
-          shot after-240s
-          echo "--- last 40 lines of the serial log ---"
-          tail -40 serial-combined.log
-          if grep -qE 'Kernel Debugging Land|^PANIC:' serial-combined.log; then
-            echo "::error::Kernel failed after the banner"; exit 1
-          fi
-
-      # The same image with 64-bit firmware, as on a normal PC: it must mount
-      # the boot volume and bring up the desktop.
-      - name: Boot the USB image with 64-bit UEFI
-        timeout-minutes: 10
+      - name: Boot from USB with 64-bit and 32-bit UEFI
+        timeout-minutes: 15
         run: |
           set -uo pipefail
-          sudo apt-get install -y -qq ovmf socat netpbm
-          USB="$(ls usb/*.img | head -1)"
           ACCEL=tcg
           if [ -e /dev/kvm ]; then
             sudo chmod 666 /dev/kvm && ACCEL=kvm
           fi
-          cp /usr/share/OVMF/OVMF_VARS_4M.fd vars64.fd
-          : > serial-64bit.log
-          qemu-system-x86_64 -machine q35 -cpu max -smp 2 -m 2048 \
-            -accel ${ACCEL} \
-            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
-            -drive if=pflash,format=raw,file=vars64.fd \
-            -drive file="${USB}",format=raw,if=ide,snapshot=on \
-            -display none -serial file:serial-64bit.log \
-            -monitor unix:mon64.sock,server,nowait -no-reboot &
-          QEMU=$!
-          trap "kill ${QEMU} 2>/dev/null || true" EXIT
-          sleep 120
           mkdir -p screens
-          echo "screendump screens/64bit.ppm" | socat - UNIX-CONNECT:mon64.sock >/dev/null
-          sleep 3
-          pnmtopng screens/64bit.ppm > screens/64bit.png
-          rm -f screens/*.ppm
-          if grep -anE 'Kernel Debugging Land|^PANIC:|error starting "' serial-64bit.log; then
-            echo "::error::guest failed"; exit 1
-          fi
-          grep -a 'Mounted boot partition' serial-64bit.log
+          CODE32="$(grep -E 'OVMF.*CODE.*\.fd$' ovmf-files.txt | grep -vi secboot | head -1)"
+          VARS32="$(grep -E 'OVMF.*VARS.*\.fd$' ovmf-files.txt | grep -vi 'ms\|snakeoil' | head -1)"
+
+          boot() {
+            # an internal SATA and NVMe disk, both with an EFI system partition
+            for d in sata nvme; do
+              truncate -s 200M $1-$d.img
+              sgdisk -n1:1M:0 -t1:ef00 $1-$d.img >/dev/null
+              mkfs.fat -F 32 -s 1 --offset 2048 $1-$d.img 200000 >/dev/null
+            done
+            sha256sum $1-sata.img $1-nvme.img > $1.sums
+            cp "$3" $1.vars
+            # a stick that is larger than the image
+            cp usb/hybrid-usb.img $1-stick.img
+            truncate -s 4G $1-stick.img
+            qemu-system-x86_64 -machine q35 -cpu max -smp 2 -m 2048 -accel ${ACCEL} \
+              -drive if=pflash,format=raw,readonly=on,file="$2" \
+              -drive if=pflash,format=raw,file=$1.vars \
+              -device qemu-xhci \
+              -drive if=none,id=u,format=raw,file=$1-stick.img \
+              -device usb-storage,drive=u,bootindex=0 \
+              -drive if=none,id=a,format=raw,file=$1-sata.img -device ide-hd,drive=a,bus=ide.0 \
+              -drive if=none,id=b,format=raw,file=$1-nvme.img -device nvme,drive=b,serial=x \
+              -display none -serial file:serial-$1.log \
+              -monitor unix:$1.sock,server,nowait -no-reboot &
+            QEMU=$!
+            elapsed=0
+            until grep -qa 'Mounted boot partition' serial-$1.log 2>/dev/null || [ ${elapsed} -ge 240 ]; do
+              sleep 5; elapsed=$(( elapsed + 5 ))
+            done
+            sleep 90
+            echo "screendump screens/$1.ppm" | socat - UNIX-CONNECT:$1.sock >/dev/null
+            sleep 3
+            echo quit | socat - UNIX-CONNECT:$1.sock >/dev/null
+            wait ${QEMU}
+            pnmtopng screens/$1.ppm > screens/$1.png; rm -f screens/$1.ppm
+            rm -f $1-stick.img
+            if grep -anE 'Kernel Debugging Land|^PANIC:|error starting "' serial-$1.log; then
+              echo "::error::$1: guest failed"; return 1
+            fi
+            grep -a 'Mounted boot partition: /dev/disk/usb/' serial-$1.log \
+              || { echo "::error::$1: did not boot from USB"; tail -30 serial-$1.log; return 1; }
+            if grep -aE '/dev/disk/(scsi|nvme|ata|mmc|virtual)' serial-$1.log; then
+              echo "::error::$1: the system sees an internal disk"; return 1
+            fi
+            sha256sum -c $1.sums || { echo "::error::$1: an internal disk changed"; return 1; }
+          }
+          boot uefi64 /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd || exit 1
+          boot uefi32 "${CODE32}" "${VARS32}"
 
       - name: Upload guest screenshots
         if: always()
@@ -451,36 +314,12 @@ jobs:
           retention-days: 7
           compression-level: 6
 
-      - name: Stage report
-        if: always()
-        run: |
-          {
-            echo "### hybrid boot stages seen in the serial log"
-            echo ""
-            for s in "Calling ExitBootServices" \
-                     "Starting a 64-bit kernel from a 32-bit loader" \
-                     "enter_kernel(" \
-                     "Haiku revision:"; do
-              if grep -qF "${s}" serial.log 2>/dev/null; then
-                echo "- yes: \`${s}\`"
-              else
-                echo "- no: \`${s}\`"
-              fi
-            done
-            echo ""
-            echo '```'
-            tail -40 serial.log 2>/dev/null
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
       - name: Upload serial log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: serial-hybrid
           path: |
-            serial.log
-            serial-combined.log
+            serial-*.log
             ovmf-files.txt
-            serial-64bit.log
           retention-days: 14
