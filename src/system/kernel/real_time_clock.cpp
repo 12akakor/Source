@@ -50,16 +50,6 @@ real_time_clock_changed()
 }
 
 
-/*!	Whether there is a hardware clock the system time was read from. Without
-	one, the system time is set in GMT, and doesn't depend on the timezone.
-*/
-static bool
-has_hw_clock()
-{
-	return arch_rtc_get_hw_time() != 0;
-}
-
-
 /*! Write the system time to CMOS. */
 static void
 rtc_system_to_hw(void)
@@ -282,7 +272,7 @@ _user_set_timezone(int32 timezoneOffset, const char *name, size_t nameLength)
 	// We only need to update our time offset if the hardware clock
 	// does not run in the local timezone.
 	// Since this is shared data, we need to update it atomically.
-	if (!sIsGMT && has_hw_clock()) {
+	if (!sIsGMT) {
 		arch_rtc_set_system_time_offset(sRealTimeData,
 			arch_rtc_get_system_time_offset(sRealTimeData) + sTimezoneOffset
 				- offset);
@@ -332,7 +322,7 @@ _user_set_real_time_clock_is_gmt(bool isGMT)
 
 	sIsGMT = isGMT;
 
-	if (wasGMT != sIsGMT && has_hw_clock()) {
+	if (wasGMT != sIsGMT) {
 		arch_rtc_set_system_time_offset(sRealTimeData,
 			arch_rtc_get_system_time_offset(sRealTimeData)
 				+ (sIsGMT ? 1 : -1) * sTimezoneOffset);
