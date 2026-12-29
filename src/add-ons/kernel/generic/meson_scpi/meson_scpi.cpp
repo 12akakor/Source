@@ -192,8 +192,10 @@ get_temperature(int32* _celsius)
 	if (status != B_OK)
 		return status;
 
+	// -1 is the firmware's answer when the sensor's ADC is not set up. The
+	// lowest junction temperature is 0 C (S905X datasheet, table II.10.1).
 	int32 celsius = (int32)reply;
-	if (celsius < -40 || celsius > 150)
+	if (celsius < 0 || celsius > 150)
 		return B_BAD_DATA;
 	*_celsius = celsius;
 	return B_OK;
