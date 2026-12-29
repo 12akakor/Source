@@ -2463,6 +2463,9 @@ static void ath10k_htt_rx_frm_tx_compl(struct ath10k *ar,
 	ath10k_dbg(ar, ATH10K_DBG_HTT, "htt tx completion num_msdus %d\n",
 		   resp->data_tx_completion.num_msdus);
 
+	/* The report also returns the credits of its frames */
+	ath10k_htt_tx_add_credits(htt, resp->data_tx_completion.num_msdus);
+
 	for (i = 0; i < resp->data_tx_completion.num_msdus; i++) {
 		msdu_id = resp->data_tx_completion.msdus[i];
 		tx_done.msdu_id = __le16_to_cpu(msdu_id);
@@ -2882,6 +2885,7 @@ void ath10k_htt_t2h_msg_handler(struct ath10k *ar, struct athp_buf *skb)
 
 		tx_done.msdu_id =
 			__le32_to_cpu(resp->mgmt_tx_completion.desc_id);
+		ath10k_htt_tx_add_credits(htt, 1);
 
 		switch (status) {
 		case HTT_MGMT_TX_STATUS_OK:
@@ -2974,8 +2978,15 @@ void ath10k_htt_t2h_msg_handler(struct ath10k *ar, struct athp_buf *skb)
 		/* The completion task owns and frees the buffer now. */
 		return;
 	}
-	case HTT_T2H_MSG_TYPE_TX_CREDIT_UPDATE_IND:
+	case HTT_T2H_MSG_TYPE_TX_CREDIT_UPDATE_IND: {
+		u32 msg_word = __le32_to_cpu(*(__le32 *)resp);
+		int delta = HTT_TX_CREDIT_DELTA_ABS_GET(msg_word);
+
+		if (HTT_TX_CREDIT_SIGN_BIT_GET(msg_word))
+			delta = -delta;
+		ath10k_htt_tx_add_credits(htt, delta);
 		break;
+	}
 	case HTT_T2H_MSG_TYPE_CHAN_CHANGE:
 		break;
 	case HTT_T2H_MSG_TYPE_AGGR_CONF:

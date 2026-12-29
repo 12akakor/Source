@@ -79,6 +79,8 @@
 #include "hal/linux_skb.h"
 #include "hal/targaddrs.h"
 #include "hal/hw.h"
+#include "hal/rx_desc.h"
+#include "hal/htt.h"
 #include "hal/core.h"
 #include "hal/htc.h"
 #include "hal/wmi.h"
@@ -95,6 +97,7 @@
 #include "if_athp_var.h"
 #include "if_athp_hif.h"
 #include "if_athp_sdio.h"
+#include "if_athp_txrx.h"
 #include "if_athp_main.h"
 #include "if_athp_trace.h"
 #include "if_athp_ioctl.h"
@@ -536,6 +539,57 @@ athp_sdio_intr(void *arg)
 }
 
 /*
+ * Get the next message to write. A frame has to wait until the firmware has room
+ * for it: writing more makes the mailbox overflow, after which the firmware
+ * crashes.
+ */
+static struct athp_sdio_tx *
+athp_sdio_tx_next(struct ath10k_sdio *sc, bool *is_frame)
+{
+	struct ath10k *ar = &sc->sc_sc;
+	struct ath10k_htc *htc = &ar->htc;
+	struct ath10k_htc_ep *ep = &htc->endpoint[ar->htt.eid];
+	struct athp_sdio_tx *tx;
+
+	*is_frame = false;
+	mtx_lock(&sc->tx_mtx);
+	tx = STAILQ_FIRST(&sc->tx_queue);
+	if (tx != NULL) {
+		STAILQ_REMOVE_HEAD(&sc->tx_queue, next);
+	} else if ((tx = STAILQ_FIRST(&sc->frame_queue)) != NULL) {
+		ATHP_HTC_TX_LOCK(htc);
+		if (ep->tx_credits >= tx->credits) {
+			ep->tx_credits -= tx->credits;
+			STAILQ_REMOVE_HEAD(&sc->frame_queue, next);
+			*is_frame = true;
+		} else
+			tx = NULL;
+		ATHP_HTC_TX_UNLOCK(htc);
+	}
+	mtx_unlock(&sc->tx_mtx);
+	return (tx);
+}
+
+/*
+ * The firmware has the frame. Unless the frame asks for it there will be no
+ * report, so it is done now.
+ */
+static void
+athp_sdio_frame_written(struct ath10k *ar, struct athp_sdio_tx *tx)
+{
+	struct htt_data_tx_desc *desc =
+	    &((struct athp_sdio_frame *)tx->data)->cmd_tx;
+	struct htt_tx_done tx_done = {};
+
+	if ((__le16_to_cpu(desc->flags1) &
+	    HTT_DATA_TX_DESC_FLAGS1_TX_COMPLETE) != 0)
+		return;
+	tx_done.success = true;
+	tx_done.msdu_id = __le16_to_cpu(desc->id);
+	ath10k_txrx_tx_unref(&ar->htt, &tx_done);
+}
+
+/*
  * Write the queued messages. As this sleeps, it can't be done by the caller of
  * tx_sg().
  */
@@ -544,21 +598,16 @@ athp_sdio_tx_task(void *arg, int npending)
 {
 	struct ath10k_sdio *sc = arg;
 	struct athp_sdio_tx *tx;
+	bool is_frame;
 	int err;
 
-	for (;;) {
-		mtx_lock(&sc->tx_mtx);
-		tx = STAILQ_FIRST(&sc->tx_queue);
-		if (tx != NULL)
-			STAILQ_REMOVE_HEAD(&sc->tx_queue, next);
-		mtx_unlock(&sc->tx_mtx);
-		if (tx == NULL)
-			return;
-
+	while ((tx = athp_sdio_tx_next(sc, &is_frame)) != NULL) {
 		err = 0;
 		if (!sc->failed) {
 			err = sdio_write_bytes(sc->func, tx->addr, tx->data,
 			    tx->len, true);
+			if (err == 0 && is_frame)
+				athp_sdio_frame_written(&sc->sc_sc, tx);
 		}
 		free(tx, M_ATHPDEV);
 		if (err != 0)
@@ -577,8 +626,10 @@ athp_sdio_tx_sg(struct ath10k *ar, u8 pipe_id,
     struct ath10k_hif_sg_item *items, int n_items)
 {
 	struct ath10k_sdio *sc = ath10k_sdio_priv(ar);
+	struct ath10k_htc *htc = &ar->htc;
 	struct athp_sdio_tx *tx;
 	uint32_t len = 0, padded_len;
+	bool is_frame = false;
 	int i;
 
 	for (i = 0; i < n_items; i++)
@@ -594,6 +645,7 @@ athp_sdio_tx_sg(struct ath10k *ar, u8 pipe_id,
 	/* the chip takes a message once the end of the window is written */
 	tx->addr = sc->mbox_addr[pipe_id] + sc->mbox_size[pipe_id] - padded_len;
 	tx->len = padded_len;
+	tx->credits = howmany(len, max(htc->target_credit_size, 1));
 	len = 0;
 	for (i = 0; i < n_items; i++) {
 		memcpy(tx->data + len, items[i].vaddr, items[i].len);
@@ -606,7 +658,20 @@ athp_sdio_tx_sg(struct ath10k *ar, u8 pipe_id,
 		free(tx, M_ATHPDEV);
 		return (-ESHUTDOWN);
 	}
-	STAILQ_INSERT_TAIL(&sc->tx_queue, tx, next);
+	if (ar->htt.disable_tx_comp && pipe_id == ar->htt.eid) {
+		is_frame = ((struct athp_sdio_frame *)tx->data)->
+		    cmd_hdr.msg_type == HTT_H2T_MSG_TYPE_TX_FRM;
+		if (!is_frame) {
+			/* a command goes first, and is only counted */
+			ATHP_HTC_TX_LOCK(htc);
+			htc->endpoint[pipe_id].tx_credits -= tx->credits;
+			ATHP_HTC_TX_UNLOCK(htc);
+		}
+	}
+	if (is_frame)
+		STAILQ_INSERT_TAIL(&sc->frame_queue, tx, next);
+	else
+		STAILQ_INSERT_TAIL(&sc->tx_queue, tx, next);
 	mtx_unlock(&sc->tx_mtx);
 	taskqueue_enqueue(sc->tx_taskq, &sc->tx_task);
 
@@ -635,7 +700,10 @@ athp_sdio_get_default_pipe(struct ath10k *ar, u8 *ul_pipe, u8 *dl_pipe)
 static void
 athp_sdio_send_complete_check(struct ath10k *ar, u8 pipe_id, int force)
 {
-	/* messages are complete once they are queued */
+	struct ath10k_sdio *sc = ath10k_sdio_priv(ar);
+
+	/* messages are complete once they are queued, but may need credits */
+	taskqueue_enqueue(sc->tx_taskq, &sc->tx_task);
 }
 
 static u16
@@ -723,6 +791,7 @@ athp_sdio_hif_stop(struct ath10k *ar)
 		ATHP_CONF_LOCK(ar);
 
 	/* nothing is added any more, and the task is done */
+	STAILQ_CONCAT(&sc->tx_queue, &sc->frame_queue);
 	while ((tx = STAILQ_FIRST(&sc->tx_queue)) != NULL) {
 		STAILQ_REMOVE_HEAD(&sc->tx_queue, next);
 		free(tx, M_ATHPDEV);
@@ -773,7 +842,8 @@ athp_sdio_hif_start(struct ath10k *ar)
 }
 
 /*
- * The firmware is up: see if it agreed to swap the mailbox windows.
+ * The firmware is up: see if it agreed to swap the mailbox windows, and to give
+ * credits for frames.
  */
 static int
 athp_sdio_hif_start_post(struct ath10k *ar)
@@ -788,6 +858,10 @@ athp_sdio_hif_start_post(struct ath10k *ar)
 		return (err);
 	ath10k_sdio_priv(ar)->swap_mbox = (__le32_to_cpu(flags) &
 	    HI_ACS_FLAGS_SDIO_SWAP_MAILBOX_FW_ACK) != 0;
+	ar->htt.disable_tx_comp = (__le32_to_cpu(flags) &
+	    HI_ACS_FLAGS_SDIO_REDUCE_TX_COMPL_FW_ACK) != 0;
+	if (!ar->htt.disable_tx_comp)
+		ath10k_warn(ar, "no transmit credits from this firmware\n");
 	return (0);
 }
 
@@ -925,6 +999,7 @@ athp_sdio_attach(device_t dev)
 	ar->sc_invalid = 1;
 	sc->func = sdio_get_function(dev);
 	STAILQ_INIT(&sc->tx_queue);
+	STAILQ_INIT(&sc->frame_queue);
 	TASK_INIT(&sc->tx_task, 0, athp_sdio_tx_task, sc);
 
 	/* Attach the log to gather information early if tunable is set. */
