@@ -27,6 +27,7 @@ status_t	meson_uart_send(const uint8* data, size_t length);
 void		meson_uart_dump_state();
 
 void		meson_bluetooth_power(bool on);
+void		meson_bluetooth_shutdown(bool reboot, void*);
 
 
 #endif	// H4QCA_MESON_UART_H
