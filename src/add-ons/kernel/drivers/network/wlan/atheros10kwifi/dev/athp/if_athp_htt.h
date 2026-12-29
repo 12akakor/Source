@@ -201,6 +201,12 @@ struct ath10k_htt {
 	struct idr pending_tx;
 	struct ath10k_wait empty_tx_wq;
 
+	/*
+	 * The firmware only reports the frames that ask for it, and gives
+	 * credits for the messages that it has room for (SDIO)
+	 */
+	bool disable_tx_comp;
+
 //	struct dma_pool *tx_pool;
 
 	/* set if host-fw communication goes haywire
@@ -211,6 +217,10 @@ struct ath10k_htt {
 	/* This is used to group tx/rx completions separately and process them
 	 * in batches to reduce cache stalls */
 	struct task txrx_compl_task;
+
+	/* Passes on frames that wait too long for a missing one */
+	struct timeout_task rx_age_task;
+	bool rx_age_armed;	/* protected by htt rx lock */
 
 	/* protects access to the tx completion queue */
 	struct mtx tx_comp_lock;
@@ -303,6 +313,8 @@ void ath10k_htt_rx_free(struct ath10k_htt *htt);
 
 void ath10k_htt_htc_tx_complete(struct ath10k *ar, struct athp_buf *pbuf);
 void ath10k_htt_t2h_msg_handler(struct ath10k *ar, struct athp_buf *pbuf);
+void ath10k_htt_op_ep_tx_credits(struct ath10k *ar);
+void ath10k_htt_tx_add_credits(struct ath10k_htt *htt, int credits);
 int ath10k_htt_h2t_ver_req_msg(struct ath10k_htt *htt);
 int ath10k_htt_h2t_stats_req(struct ath10k_htt *htt, u8 mask, u64 cookie);
 int ath10k_htt_send_frag_desc_bank_cfg(struct ath10k_htt *htt);

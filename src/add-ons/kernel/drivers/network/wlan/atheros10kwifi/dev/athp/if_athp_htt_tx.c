@@ -260,6 +260,26 @@ void ath10k_htt_htc_tx_complete(struct ath10k *ar, struct athp_buf *pbuf)
 	athp_freebuf(ar, &ar->buf_tx_mgmt, pbuf);
 }
 
+void ath10k_htt_op_ep_tx_credits(struct ath10k *ar)
+{
+	/* Have the HIF go on with the frames that wait for credits */
+	ath10k_hif_send_complete_check(ar,
+	    ar->htc.endpoint[ar->htt.eid].ul_pipe_id, 1);
+}
+
+void ath10k_htt_tx_add_credits(struct ath10k_htt *htt, int credits)
+{
+	struct ath10k_htc *htc = &htt->ar->htc;
+
+	if (!htt->disable_tx_comp)
+		return;
+
+	ATHP_HTC_TX_LOCK(htc);
+	htc->endpoint[htt->eid].tx_credits += credits;
+	ATHP_HTC_TX_UNLOCK(htc);
+	ath10k_htt_op_ep_tx_credits(htt->ar);
+}
+
 int ath10k_htt_h2t_ver_req_msg(struct ath10k_htt *htt)
 {
 	struct ath10k *ar = htt->ar;
@@ -830,6 +850,15 @@ ath10k_htt_tx(struct ath10k_htt *htt, struct athp_buf *msdu)
 	 * it to simply rely a regular tx completion with discard status.
 	 */
 	flags1 |= HTT_DATA_TX_DESC_FLAGS1_POSTPONED;
+
+	/*
+	 * Somebody may be waiting until these have been sent: the scan, or the
+	 * installation of a key.
+	 */
+	if (htt->disable_tx_comp
+	    && (skb_cb->txmode == ATH10K_HW_TXRX_MGMT
+		|| (msdu->m->m_flags & M_EAPOL) != 0))
+		flags1 |= HTT_DATA_TX_DESC_FLAGS1_TX_COMPLETE;
 
 	skb_cb->htt.txbuf->cmd_hdr.msg_type = HTT_H2T_MSG_TYPE_TX_FRM;
 	skb_cb->htt.txbuf->cmd_tx.flags0 = flags0;
