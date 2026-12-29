@@ -223,6 +223,8 @@ submit_pp(client& client, uint32 colour, bool balance, uint32 imageAddress)
 	frame.wb[1] = imageAddress;
 	frame.wb[2] = 3;
 	frame.wb[5] = kWidth * 4 / 8;
+	frame.wb[6] = 0x4;
+		// red in the lowest byte, as in the clear colour
 
 	if (balance) {
 		frame.use_dlbu = 1;

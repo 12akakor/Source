@@ -174,12 +174,6 @@ power_down(mali_info* info)
 static status_t
 power_up(mali_info* info)
 {
-	INFO("powering up, clock %#" B_PRIx32 ", isolation %#" B_PRIx32
-		", power state %#" B_PRIx32 "\n",
-		read32(info->hiu + HHI_MALI_CLK_CNTL),
-		read32(info->ao + GEN_PWR_ISO_CNTL0),
-		read32(info->ao + GEN_PWR_SLEEP_ACK0));
-
 	enable_clock(info);
 	release_reset(info, RESET0_LEVEL, RESET0_MALI_CAPB3);
 	release_reset(info, RESET2_LEVEL, RESET2_MALI);
@@ -266,8 +260,10 @@ reset_mmu(mali_info* info, uint32 mmu)
 	const uint32 kMarker = 0x5a5a5000;
 	addr_t base = info->gpu + mmu;
 	write32(base + MMU_DIRECTORY, kMarker | 0xfff);
-	if (read32(base + MMU_DIRECTORY) != kMarker) {
-		ERROR("no MMU at %#" B_PRIx32 "\n", mmu);
+	uint32 directory = read32(base + MMU_DIRECTORY);
+	if (directory != kMarker) {
+		ERROR("no MMU at %#" B_PRIx32 ", directory %#" B_PRIx32 ", status %#"
+			B_PRIx32 "\n", mmu, directory, read32(base + MMU_STATUS));
 		return B_DEVICE_NOT_FOUND;
 	}
 	write32(base + MMU_COMMAND, MMU_RESET);
@@ -318,7 +314,9 @@ reset_pp(mali_info* info, uint32 index)
 
 
 /*!	The full reset of a GP or PP at \a block that failed. It must not be on the
-	bus then, or the answer to a request from before the reset goes wrong.
+	bus then, or the answer to a request from before the reset goes wrong. So
+	that is what an error means here. A reset that does not end is only
+	reported, because the power goes off after it.
 */
 static status_t
 force_reset(mali_info* info, uint32 block, bool isGp)
@@ -344,7 +342,7 @@ force_reset(mali_info* info, uint32 block, bool isGp)
 	do {
 		if (system_time() > timeout) {
 			ERROR("the reset of %#" B_PRIx32 " does not end\n", block);
-			return B_TIMED_OUT;
+			return B_OK;
 		}
 		write32(base + scratch, kAfter);
 	} while (read32(base + scratch) != kAfter);
@@ -388,6 +386,41 @@ set_broadcast(mali_info* info, uint32 select, uint32 interrupts)
 {
 	write32(info->gpu + MALI_BROADCAST + BROADCAST_SELECT, select);
 	write32(info->gpu + MALI_BROADCAST + BROADCAST_INTERRUPTS, interrupts);
+}
+
+
+/*!	Everything the GPU forgot while it was off. */
+static status_t
+initialize_blocks(mali_info* info)
+{
+	const uint32 caches[] = { MALI_GP_CACHE, MALI_PP_CACHE };
+	for (uint32 cache : caches) {
+		status_t status = clear_cache(info, cache);
+		if (status != B_OK)
+			return status;
+		write32(info->gpu + cache + CACHE_ENABLE, CACHE_ON_AND_FILL);
+	}
+
+	addr_t balancer = info->gpu + MALI_BALANCER;
+	write32(balancer + BALANCER_PAGE, info->balancerPageAddress | 1);
+	write32(balancer + BALANCER_PAGE_ADDRESS, BALANCER_WINDOW);
+	for (uint32 offset = BALANCER_JOB; offset <= BALANCER_PPS; offset += 4)
+		write32(balancer + offset, 0);
+	set_broadcast(info, BROADCAST_ALL_PRESENT, BROADCAST_ALL_PPS);
+
+	const uint32 pipes[] = { LIMA_PIPE_GP, LIMA_PIPE_PP };
+	for (uint32 pipe : pipes) {
+		for (uint32 i = 0; i < unit_count(pipe); i++) {
+			status_t status = reset_mmu(info, mmu_of(pipe, i));
+			if (status == B_OK) {
+				status = pipe == LIMA_PIPE_GP
+					? reset_gp(info) : reset_pp(info, i);
+			}
+			if (status != B_OK)
+				return status;
+		}
+	}
+	return B_OK;
 }
 
 
@@ -540,8 +573,9 @@ end_job(mali_info* info, uint32 pipe)
 }
 
 
+/*!	Gets the processors of a failed job off the bus. */
 static status_t
-try_to_recover(mali_info* info, uint32 pipe)
+stop_processors(mali_info* info, uint32 pipe)
 {
 	bool isGp = pipe == LIMA_PIPE_GP;
 	for (uint32 i = 0; i < unit_count(pipe); i++) {
@@ -564,28 +598,31 @@ try_to_recover(mali_info* info, uint32 pipe)
 		if (status != B_OK)
 			return status;
 	}
-	if (!isGp)
-		set_broadcast(info, BROADCAST_ALL_PRESENT, BROADCAST_ALL_PPS);
-
-	for (uint32 i = 0; i < unit_count(pipe); i++) {
-		status_t status = reset_mmu(info, mmu_of(pipe, i));
-		if (status != B_OK)
-			return status;
-	}
 	return B_OK;
 }
 
 
-/*!	After a job that failed. If the processors cannot be reset, they may still
-	be on the bus, and the only safe thing is to turn the GPU off.
+/*!	After a job that failed: turns the GPU off and on again.
+
+	Resetting only the MMU is not enough. On the box its directory register did
+	not read back a new value after a page fault, as it does after a power up.
+	If a processor does not get off the bus, the GPU stays off.
 */
 void
 recover_gpu(mali_info* info, uint32 pipe)
 {
-	if (try_to_recover(info, pipe) == B_OK)
-		return;
+	status_t status = stop_processors(info, pipe);
+	bool isOff = power_down(info) == B_OK;
+	if (status == B_OK && isOff) {
+		status = power_up(info);
+		if (status == B_OK)
+			status = initialize_blocks(info);
+		if (status == B_OK)
+			return;
+		isOff = power_down(info) == B_OK;
+	}
 	info->broken = true;
-	info->unsafe = power_down(info) != B_OK;
+	info->unsafe = !isOff;
 	ERROR("the GPU cannot be reset, it is %s until the next boot\n",
 		info->unsafe ? "not used" : "off");
 }
@@ -711,41 +748,6 @@ identify(mali_info* info)
 }
 
 
-/*!	Everything the GPU forgot while it was off. */
-static status_t
-initialize_blocks(mali_info* info)
-{
-	const uint32 caches[] = { MALI_GP_CACHE, MALI_PP_CACHE };
-	for (uint32 cache : caches) {
-		status_t status = clear_cache(info, cache);
-		if (status != B_OK)
-			return status;
-		write32(info->gpu + cache + CACHE_ENABLE, CACHE_ON_AND_FILL);
-	}
-
-	addr_t balancer = info->gpu + MALI_BALANCER;
-	write32(balancer + BALANCER_PAGE, info->balancerPageAddress | 1);
-	write32(balancer + BALANCER_PAGE_ADDRESS, BALANCER_WINDOW);
-	for (uint32 offset = BALANCER_JOB; offset <= BALANCER_PPS; offset += 4)
-		write32(balancer + offset, 0);
-	set_broadcast(info, BROADCAST_ALL_PRESENT, BROADCAST_ALL_PPS);
-
-	const uint32 pipes[] = { LIMA_PIPE_GP, LIMA_PIPE_PP };
-	for (uint32 pipe : pipes) {
-		for (uint32 i = 0; i < unit_count(pipe); i++) {
-			status_t status = reset_mmu(info, mmu_of(pipe, i));
-			if (status == B_OK) {
-				status = pipe == LIMA_PIPE_GP
-					? reset_gp(info) : reset_pp(info, i);
-			}
-			if (status != B_OK)
-				return status;
-		}
-	}
-	return B_OK;
-}
-
-
 static status_t
 create_idle_space(mali_info* info)
 {
@@ -784,8 +786,14 @@ start_gpu(mali_info* info)
 		&& info->aoArea >= 0) {
 		status = create_idle_space(info);
 	}
-	if (status == B_OK)
+	if (status == B_OK) {
+		INFO("powering up, clock %#" B_PRIx32 ", isolation %#" B_PRIx32
+			", power state %#" B_PRIx32 "\n",
+			read32(info->hiu + HHI_MALI_CLK_CNTL),
+			read32(info->ao + GEN_PWR_ISO_CNTL0),
+			read32(info->ao + GEN_PWR_SLEEP_ACK0));
 		status = power_up(info);
+	}
 	if (status == B_OK)
 		status = identify(info);
 	if (status == B_OK)
