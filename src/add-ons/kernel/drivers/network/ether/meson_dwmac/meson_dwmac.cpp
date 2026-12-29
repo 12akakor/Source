@@ -167,6 +167,7 @@
 #define MII_BMCR				0x00
 #define BMCR_RESET				(1u << 15)
 #define BMCR_AUTOEN				(1u << 12)
+#define BMCR_POWER_DOWN			(1u << 11)
 #define BMCR_STARTNEG			(1u << 9)
 #define MII_BMSR				0x01
 #define BMSR_ACOMP				(1u << 5)
@@ -998,14 +999,42 @@ meson_dwmac_register_device(device_node* node)
 
 
 static void
+stop_link_thread(meson_dwmac_info* info)
+{
+	if (info->linkThread < 0)
+		return;
+	info->stopLinkThread = true;
+	wait_for_thread(info->linkThread, NULL);
+	info->linkThread = -1;
+}
+
+
+/*!	Any interrupt of the PHY ends a power off at once, by what Amlogic's firmware
+	for the P212 board does. So the PHY has to be off by then. If the machine does
+	not switch off, the network stays down.
+*/
+static void
+meson_dwmac_shutdown(bool reboot, void* _info)
+{
+	if (reboot)
+		return;
+
+	meson_dwmac_info* info = (meson_dwmac_info*)_info;
+	stop_link_thread(info);
+	info->linkUp = false;
+		// nothing is sent any more
+	reset_controller(info);
+	phy_write(info, MII_BMCR, BMCR_POWER_DOWN);
+}
+
+
+static void
 meson_dwmac_uninit_driver(void* _cookie)
 {
 	meson_dwmac_info* info = (meson_dwmac_info*)_cookie;
 
-	if (info->linkThread >= 0) {
-		info->stopLinkThread = true;
-		wait_for_thread(info->linkThread, NULL);
-	}
+	unregister_kernel_shutdown_hook(&meson_dwmac_shutdown, info);
+	stop_link_thread(info);
 	if (info->interruptInstalled) {
 		// ends all DMA and disables the interrupts
 		reset_controller(info);
@@ -1081,7 +1110,7 @@ setup_device(meson_dwmac_info* info, fdt_device_module_info* fdt,
 
 	start_controller(info);
 	resume_thread(info->linkThread);
-	return B_OK;
+	return register_kernel_shutdown_hook(&meson_dwmac_shutdown, NULL, info);
 }
 
 
