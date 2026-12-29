@@ -10,10 +10,31 @@
 #include <arm64_isa_level.h>
 #include <boot/kernel_args.h>
 #include <commpage.h>
+#include <cpu.h>
 #include <elf.h>
+#include <lock.h>
+#include <smp.h>
+#include <util/AutoLock.h>
+
+extern "C" {
+#include <libfdt_env.h>
+#include <fdt.h>
+#include <libfdt.h>
+}
+
+
+// PSCI 0.2 and later (ARM DEN 0022)
+#define PSCI_SYSTEM_OFF		0x84000008
+#define PSCI_SYSTEM_RESET	0x84000009
+
+// Amlogic's own call, not documented. The Android firmware of an S905X box
+// (Beelink Mini MXIII II) makes it with argument 1 before SYSTEM_OFF.
+#define MESON_POWER_OFF		0x82000042
 
 
 extern "C" void _exception_vectors(void);
+
+extern void* gFDT;
 
 
 static uint32 sPsciConduit = 0;
@@ -124,21 +145,84 @@ arch_cpu_init_post_modules(kernel_args *args)
 }
 
 
-status_t
-arch_cpu_shutdown(bool reboot)
+static void
+firmware_call(uint32 function, uint64 argument)
 {
-	// PSCI 0.2+: SYSTEM_RESET / SYSTEM_OFF. These don't return on success.
-	uint64 function = reboot ? 0x84000009UL : 0x84000008UL;
 	register uint64 x0 asm("x0") = function;
+	register uint64 x1 asm("x1") = argument;
+	register uint64 x2 asm("x2") = 0;
+	register uint64 x3 asm("x3") = 0;
+
+	// the SMC Calling Convention (ARM DEN 0028) lets a call change x0 to x17
+#define FIRMWARE_CALL(instruction) \
+	asm volatile(instruction " #0" \
+		: "+r" (x0), "+r" (x1), "+r" (x2), "+r" (x3) : \
+		: "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", \
+			"x14", "x15", "x16", "x17", "memory")
+
 	switch (sPsciConduit) {
 		case 1:
-			asm volatile("smc #0" : "+r" (x0) : : "memory");
+			FIRMWARE_CALL("smc");
 			break;
 		case 2:
-			asm volatile("hvc #0" : "+r" (x0) : : "memory");
+			FIRMWARE_CALL("hvc");
 			break;
 		default:
 			break;
+	}
+#undef FIRMWARE_CALL
+}
+
+
+/*!	Returns only if the firmware did not switch the machine off. */
+static void
+power_off()
+{
+	if (gFDT != NULL && fdt_node_check_compatible(gFDT, 0, "amlogic,s905x") == 0)
+		firmware_call(MESON_POWER_OFF, 1);
+	firmware_call(PSCI_SYSTEM_OFF, 0);
+}
+
+
+struct power_off_rendezvous {
+	uint32	stopped;
+	uint32	returned;
+};
+
+
+static void
+power_off_on_boot_cpu(void* _rendezvous, int cpu)
+{
+	power_off_rendezvous* rendezvous = (power_off_rendezvous*)_rendezvous;
+
+	smp_cpu_rendezvous(&rendezvous->stopped);
+	if (cpu == 0)
+		power_off();
+
+	// the other CPUs wait here, with interrupts off, while CPU 0 is in the
+	// firmware
+	smp_cpu_rendezvous(&rendezvous->returned);
+}
+
+
+status_t
+arch_cpu_shutdown(bool reboot)
+{
+	// The firmware does not return if it did what was asked.
+	if (reboot) {
+		firmware_call(PSCI_SYSTEM_RESET, 0);
+	} else if (!are_interrupts_enabled()) {
+		// The kernel debugger: it has stopped the other CPUs, and can't move to
+		// CPU 0.
+		power_off();
+	} else {
+		// Some firmware may expect SYSTEM_OFF on the boot CPU, with the others
+		// idle. The lock is there because two of these at once would wait for each
+		// other forever.
+		static mutex sLock = MUTEX_INITIALIZER("power off");
+		MutexLocker locker(sLock);
+		power_off_rendezvous rendezvous = {};
+		call_all_cpus_sync(&power_off_on_boot_cpu, &rendezvous);
 	}
 	return B_ERROR;
 }

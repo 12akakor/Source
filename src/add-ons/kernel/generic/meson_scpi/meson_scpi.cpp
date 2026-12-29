@@ -26,8 +26,6 @@
 
 #include <meson_scpi.h>
 
-#include <string.h>
-
 #include <ByteOrder.h>
 #include <KernelExport.h>
 #include <lock.h>
@@ -45,11 +43,6 @@ extern void* gFDT;
 
 static const phys_addr_t kDoorbellBase = 0xc883c000;
 static const phys_addr_t kMemoryBase = 0xc8013000;
-
-// Always-on registers. The one at 0xc81000a8 belongs to the power management of
-// Beelink's Android ("amlogic, pm" in its device tree).
-static const phys_addr_t kAlwaysOnBase = 0xc8100000;
-static const uint32 kWakeTimer = 0xa8 / 4;
 
 // registers of a doorbell
 static const uint32 kSet = 0x0 / 4;
@@ -223,28 +216,6 @@ uninit()
 }
 
 
-/*!	After a power off the SCP waits for something to wake it, and then starts the
-	box again. A value in this register makes it wake up by itself after that
-	time; 0 means never. That was looked up in Amlogic's U-Boot for the P212
-	board; only the fact was used, no code.
-*/
-static void
-clear_wake_timer()
-{
-	volatile uint32* registers;
-	area_id area = map_physical_memory("meson always-on", kAlwaysOnBase,
-		B_PAGE_SIZE, B_ANY_KERNEL_ADDRESS,
-		B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA, (void**)&registers);
-	if (area < 0) {
-		ERROR("cannot map the wake timer: %s\n", strerror(area));
-		return;
-	}
-	dprintf("meson_scpi: wake timer was %#" B_PRIx32 "\n", registers[kWakeTimer]);
-	registers[kWakeTimer] = 0;
-	delete_area(area);
-}
-
-
 static status_t
 init()
 {
@@ -271,7 +242,6 @@ init()
 		volatile uint32* toSCP = sDoorbells + channels[i]->toSCP / 4;
 		toSCP[kClear] = toSCP[kState];
 	}
-	clear_wake_timer();
 	return B_OK;
 }
 
