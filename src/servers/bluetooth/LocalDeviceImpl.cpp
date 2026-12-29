@@ -2769,9 +2769,9 @@ LocalDeviceImpl::ConnectionComplete(struct hci_ev_conn_complete* event)
 				fBonds->Used(rd->bdaddr);
 		}
 
-		TRACE_BT("LocalDeviceImpl: %s: Address %s handle=%#x type=%d encrypt=%d\n", __FUNCTION__,
-				bdaddrUtils::ToString(event->bdaddr).String(), event->handle,
-				event->link_type, event->encrypt_mode);
+		syslog(LOG_INFO, "bluetooth_server: link %#x with %s, opened by %s\n",
+			event->handle, bdaddrUtils::ToString(event->bdaddr).String(),
+			rd == NULL ? "somebody" : rd->outgoing ? "us" : "the device");
 
 		BMessage* newrequest = new BMessage;
 		newrequest->AddInt16("eventExpected", HCI_EVENT_IO_CAPABILITY_REQUEST);
@@ -2820,7 +2820,8 @@ LocalDeviceImpl::ConnectionComplete(struct hci_ev_conn_complete* event)
 		else
 			_LinkDown(rd);
 
-		TRACE_BT("LocalDeviceImpl: %s: failed with error %s\n", __FUNCTION__,
+		syslog(LOG_INFO, "bluetooth_server: no link with %s: %s\n",
+			bdaddrUtils::ToString(event->bdaddr).String(),
 			BluetoothError(event->status));
 
 		reply.what = BT_MSG_CONN_FAILED;
@@ -2833,8 +2834,8 @@ LocalDeviceImpl::ConnectionComplete(struct hci_ev_conn_complete* event)
 void
 LocalDeviceImpl::DisconnectionComplete(hci_ev_disconnection_complete_reply* event)
 {
-	TRACE_BT("LocalDeviceImpl: %s: Handle=%#x, reason=%s status=%x\n", __FUNCTION__, event->handle,
-		BluetoothError(event->reason), event->status);
+	syslog(LOG_INFO, "bluetooth_server: link %#x ended: %s, status %#x\n",
+		event->handle, BluetoothError(event->reason), event->status);
 
 	ServerRemoteDevice* rd = RemoteDeviceByHandle(event->handle);
 	for (int32 i = 0; rd == NULL && i < fLeavingDevices.CountItems(); i++) {
@@ -2932,7 +2933,7 @@ LocalDeviceImpl::LinkKeyNotify(hci_ev_link_key_notify* event,
 	BMessage* request)
 {
 	// never the key itself: the output of the server may end in a log
-	TRACE_BT("LocalDeviceImpl: %s: Address %s, type=%d\n", __FUNCTION__,
+	syslog(LOG_INFO, "bluetooth_server: new key for %s, type %d\n",
 		bdaddrUtils::ToString(event->bdaddr).String(), event->key_type);
 
 	if (request != NULL)
@@ -3130,8 +3131,9 @@ void
 LocalDeviceImpl::IOCapabilityResponse(struct hci_ev_io_capability_response* event,
 	BMessage* request)
 {
-	TRACE_BT("LocalDeviceImpl: %s for %s - Capability: 0x%02x, OOB: 0x%02x, Auth: 0x%02x\n",
-		__FUNCTION__, bdaddrUtils::ToString(event->bdaddr).String(), event->capability,
+	syslog(LOG_INFO, "bluetooth_server: %s pairs: IO capability %#x, OOB %#x, "
+		"authentication %#x\n",
+		bdaddrUtils::ToString(event->bdaddr).String(), event->capability,
 		event->oob_data, event->authentication);
 
 	ServerRemoteDevice* rd = RemoteDeviceByAddr(event->bdaddr);
@@ -3201,6 +3203,10 @@ LocalDeviceImpl::UserConfirmationRequest(struct hci_ev_user_confirmation_request
 void
 LocalDeviceImpl::UserConfirmationAnswer(const bdaddr_t& address, bool accept)
 {
+	syslog(LOG_INFO, "bluetooth_server: the pairing with %s is %s\n",
+		bdaddrUtils::ToString(address).String(),
+		accept ? "accepted" : "refused");
+
 	BluetoothCommand<typed_command(hci_cp_user_confirm_reply)> command(
 		OGF_LINK_CONTROL,
 		accept ? OCF_USER_CONFIRM_REPLY : OCF_USER_CONFIRM_NEG_REPLY);
@@ -3240,14 +3246,9 @@ LocalDeviceImpl::SimplePairingComplete(struct hci_ev_simple_pairing_complete* ev
 {
 	Notifications::ClosePairingWindows(event->bdaddr);
 
-	if (event->status == BT_OK) {
-		TRACE_BT("LocalDeviceImpl: %s successfull for %s!\n", __FUNCTION__,
-			bdaddrUtils::ToString(event->bdaddr).String());
-
-	} else {
-		TRACE_BT("LocalDeviceImpl: %s failed for %s with error %s\n", __FUNCTION__,
-			bdaddrUtils::ToString(event->bdaddr).String(), BluetoothError(event->status));
-	}
+	syslog(LOG_INFO, "bluetooth_server: pairing with %s ended: %s (%#x)\n",
+		bdaddrUtils::ToString(event->bdaddr).String(),
+		BluetoothError(event->status), event->status);
 	Notifications::Paired(RemoteDeviceByAddr(event->bdaddr),
 		event->status == BT_OK);
 	if (request != NULL)
@@ -3267,8 +3268,8 @@ LocalDeviceImpl::AuthComplete(struct hci_ev_auth_complete* eventData, BMessage* 
 		// the controller starts the encryption can get refused
 		SetConnEncryption(handle, true);
 	} else {
-		TRACE_BT("LocalDeviceImpl: Authentication Failed for handle %d with status 0x%02x\n",
-			handle, status);
+		syslog(LOG_INFO, "bluetooth_server: link %#x not authenticated: %s "
+			"(%#x)\n", handle, BluetoothError(status), status);
 
 		ServerRemoteDevice* rd = RemoteDeviceByHandle(eventData->handle);
 		if (rd != NULL)
@@ -3314,8 +3315,8 @@ LocalDeviceImpl::_ForgetRejectedKey(ServerRemoteDevice* rd, uint8 reason)
 void
 LocalDeviceImpl::EncryptChange(struct hci_ev_encrypt_change* event)
 {
-	TRACE_BT("LocalDeviceImpl: %s: Handle=%#x, encrypt=%x, status=%x\n",
-		__FUNCTION__, event->handle, event->encrypt, event->status);
+	syslog(LOG_INFO, "bluetooth_server: link %#x encryption %d, status %#x\n",
+		event->handle, event->encrypt, event->status);
 
 	ServerRemoteDevice* rd = RemoteDeviceByHandle(event->handle);
 	if (rd == NULL)
