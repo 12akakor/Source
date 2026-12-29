@@ -226,6 +226,12 @@ prepare_power_off(bool reboot, void*)
 		B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA, (void**)&registers);
 	if (area < 0)
 		return;
+	const uint32 kOffsets[] = { 0xa0, 0x24, 0x28 };
+	for (size_t i = 0; i < B_COUNT_OF(kOffsets); i++) {
+		power_off_log("reading %#" B_PRIx64 "\n", kAlwaysOnBase + kOffsets[i]);
+		power_off_log("%#" B_PRIx64 ": %#" B_PRIx32 "\n",
+			kAlwaysOnBase + kOffsets[i], registers[kOffsets[i] / 4]);
+	}
 	registers[kCECSettings] &= ~0xff;
 	device_barrier();
 	delete_area(area);

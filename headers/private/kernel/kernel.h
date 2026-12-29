@@ -108,6 +108,7 @@ status_t register_kernel_shutdown_hook(kernel_shutdown_hook hook,
 /* Must not be called from a shutdown hook or with interrupts disabled. */
 status_t unregister_kernel_shutdown_hook(kernel_shutdown_hook hook,
 	void* cookie);
+void power_off_log(const char* format, ...) _PRINTFLIKE(1, 2);
 status_t system_shutdown(bool reboot);
 status_t _user_shutdown(bool reboot);
 
