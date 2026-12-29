@@ -94,6 +94,7 @@ extern "C" {
 // controller registers, S905X Datasheet 32.7
 #define SD_EMMC_CLOCK			0x00
 #define CLOCK_IRQ_SDIO_SLEEP	(1u << 25)	// sees DAT1 with the clock off
+#define CLOCK_ALWAYS_ON			(1u << 24)
 #define CLOCK_CO_PHASE_180		(2u << 8)
 #define CLOCK_SOURCE_XTAL		(0u << 6)
 #define CLOCK_SOURCE_FCLK_DIV2	(1u << 6)
@@ -360,7 +361,10 @@ MesonGxMmcBus::MesonGxMmcBus(const meson_gx_mmc_device& device)
 	_Write(SD_EMMC_ADJUST, 0);
 	// 16 clock cycles between commands and 256 to wait for a response (a
 	// card starts it within 64, SD Physical Layer Specification 4.12)
-	_Write(SD_EMMC_CFG, CFG_ERROR_ABORT | CFG_AUTO_CLOCK
+	// The Wi-Fi chip works on its own between commands, which may need the
+	// card clock: only stop that for memory cards.
+	_Write(SD_EMMC_CFG, CFG_ERROR_ABORT
+		| (fDevice.IsWifiPort() ? 0 : CFG_AUTO_CLOCK)
 		| CFG_RC_CC(4) | CFG_RESPONSE_TIMEOUT(8) | CFG_BLOCK_LENGTH(9));
 
 	fStatus = install_io_interrupt_handler(fDevice.interrupt,
@@ -594,7 +598,7 @@ MesonGxMmcBus::SetClock(uint32 kilohertz)
 	// The phases NetBSD uses: core clock 180 degrees, the others 0. The
 	// datasheet recommends 180 for the transmit clock as well.
 	_Write(SD_EMMC_CLOCK, CLOCK_CO_PHASE_180 | source | divider
-		| (fDevice.IsWifiPort() ? CLOCK_IRQ_SDIO_SLEEP : 0));
+		| (fDevice.IsWifiPort() ? CLOCK_IRQ_SDIO_SLEEP | CLOCK_ALWAYS_ON : 0));
 	_Write(SD_EMMC_CFG, config & ~CFG_STOP_CLOCK);
 	fClock = sourceRate / divider;
 
