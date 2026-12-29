@@ -260,6 +260,20 @@ void ath10k_htt_htc_tx_complete(struct ath10k *ar, struct athp_buf *pbuf)
 	athp_freebuf(ar, &ar->buf_tx_mgmt, pbuf);
 }
 
+/*
+ * Debugging: the sequence number of a ping without IP options, or -1 for any
+ * other packet.
+ */
+int ath10k_htt_ping_seq(const u8 *llc, size_t len, u8 icmp_type)
+{
+	static const u8 ip_llc[] = {0xaa, 0xaa, 0x03, 0, 0, 0, 0x08, 0x00, 0x45};
+
+	if (len < 36 || memcmp(llc, ip_llc, sizeof(ip_llc)) != 0
+	    || llc[17] != 1 || llc[28] != icmp_type)
+		return -1;
+	return llc[34] << 8 | llc[35];
+}
+
 void ath10k_htt_op_ep_tx_credits(struct ath10k *ar)
 {
 	/* Have the HIF go on with the frames that wait for credits */
@@ -689,7 +703,8 @@ ath10k_htt_tx(struct ath10k_htt *htt, struct athp_buf *msdu)
 	u8 vdev_id = skb_cb->vdev_id;
 	u8 tid = skb_cb->htt.tid;
 	int prefetch_len;
-	int res;
+	int res, seq;
+	size_t hdr_len;
 	u8 flags0 = 0;
 	u16 msdu_id, flags1 = 0;
 //	dma_addr_t paddr = 0;
@@ -859,6 +874,19 @@ ath10k_htt_tx(struct ath10k_htt *htt, struct athp_buf *msdu)
 	    && (skb_cb->txmode == ATH10K_HW_TXRX_MGMT
 		|| (msdu->m->m_flags & M_EAPOL) != 0))
 		flags1 |= HTT_DATA_TX_DESC_FLAGS1_TX_COMPLETE;
+
+	hdr_len = ieee80211_anyhdrsize(hdr);
+	seq = mbuf_skb_len(msdu->m) <= hdr_len ? -1
+	    : ath10k_htt_ping_seq((u8 *)hdr + hdr_len,
+		mbuf_skb_len(msdu->m) - hdr_len, 8);
+	if (seq >= 0) {
+		htt->ping.seq = seq;
+		htt->ping.msdu_id = msdu_id;
+		htt->ping.queued = system_time();
+		htt->ping.written = htt->ping.sent = 0;
+		if (htt->disable_tx_comp)
+			flags1 |= HTT_DATA_TX_DESC_FLAGS1_TX_COMPLETE;
+	}
 
 	skb_cb->htt.txbuf->cmd_hdr.msg_type = HTT_H2T_MSG_TYPE_TX_FRM;
 	skb_cb->htt.txbuf->cmd_tx.flags0 = flags0;
