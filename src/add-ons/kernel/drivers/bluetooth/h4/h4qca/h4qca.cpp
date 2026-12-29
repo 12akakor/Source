@@ -89,12 +89,14 @@ static const bigtime_t kCommandTimeout = 2000000;
 static const int32 kMaxQueuedPackets = 256;
 
 // The speeds to try, with their codes for the controller. It starts at
-// 115200. 2 MBit/s is the fastest one that both sides reach exactly.
+// 115200, too slow for sound. 2 MBit/s is the fastest one that both sides
+// reach exactly.
 static const struct {
 	uint32	rate;
 	uint8	code;
 } kSpeeds[] = {
 	{ 2000000, 0x0d },
+	{ 1000000, 0x0b },
 	{ 115200, 0x00 }
 };
 
@@ -150,8 +152,8 @@ static size_t sAwaitedStartSize;
 static uint8 sSetupEvent[HCI_MAX_EVENT_SIZE];
 static size_t sSetupEventSize;
 
-// what came in since the last command of the setup, for the log
-static uint8 sReceived[64];
+// the last bytes that came in during the setup, for the log
+static uint8 sReceived[128];
 static size_t sReceivedSize;
 
 
@@ -280,9 +282,11 @@ receive(const uint8* data, size_t length)
 
 	if (atomic_get(&sReady) == 0) {
 		MutexLocker locker(sSetupLock);
-		size_t size = min_c(length, sizeof(sReceived) - sReceivedSize);
-		memcpy(sReceived + sReceivedSize, data, size);
-		sReceivedSize += size;
+		size_t size = min_c(length, sizeof(sReceived));
+		size_t keep = min_c(sReceivedSize, sizeof(sReceived) - size);
+		memmove(sReceived, sReceived + sReceivedSize - keep, keep);
+		memcpy(sReceived + keep, data + length - size, size);
+		sReceivedSize = keep + size;
 	}
 
 	for (size_t i = 0; i < length; i++) {
@@ -460,7 +464,6 @@ send_command(uint16 opcode, const void* parameters, uint8 length,
 		;
 
 	MutexLocker setupLocker(sSetupLock);
-	sReceivedSize = 0;
 	sAwaitedCode = eventCode;
 	sAwaitedStartSize = startSize;
 	memcpy(sAwaitedStart, start, startSize);
@@ -478,6 +481,12 @@ send_command(uint16 opcode, const void* parameters, uint8 length,
 		status = acquire_sem_etc(sSetupSem, 1, B_RELATIVE_TIMEOUT,
 			kCommandTimeout);
 	}
+
+	// A vendor event comes ahead of the Command Complete event, which the
+	// next command has to wait for. Linux also gives the controller this time
+	// to start the patch.
+	if (eventCode == HCI_EVENT_VENDOR)
+		snooze(10000);
 	return status;
 }
 
@@ -529,13 +538,12 @@ static status_t
 set_speed(uint32 rate, uint8 code)
 {
 	status_t status = send_command(HCI_QCA_SET_RATE, &code, 1, 0, NULL, 0);
-	if (status == B_OK)
-		status = meson_uart_set_speed(rate);
 
 	// The answers may come at either speed: let them pass, the controller has
-	// to answer the next command.
+	// to answer the next command. Linux waits as long, before it changes its
+	// own speed.
 	snooze(300000);
-	return status;
+	return status == B_OK ? meson_uart_set_speed(rate) : status;
 }
 
 
@@ -638,9 +646,6 @@ load_firmware(uint32 version, uint8 rateCode)
 		return status;
 	}
 
-	// Linux gives the controller this time to start the patch
-	snooze(10000);
-
 	snprintf(name, sizeof(name), "nvm_%08" B_PRIx32 ".bin", version);
 	status = read_firmware_file(name, &data, &size);
 	if (status != B_OK)
@@ -659,8 +664,7 @@ static void
 log_received()
 {
 	MutexLocker locker(sSetupLock);
-	ERROR("%" B_PRIuSIZE " bytes since the last command%s\n", sReceivedSize,
-		sReceivedSize == sizeof(sReceived) ? ", or more" : "");
+	ERROR("the last %" B_PRIuSIZE " bytes received:\n", sReceivedSize);
 	dump_block((const char*)sReceived, sReceivedSize, "h4qca: ");
 }
 
@@ -675,21 +679,25 @@ setup_controller(uint32 rate, uint8 code)
 	// safe side.
 	meson_bluetooth_power(false);
 	snooze(50000);
+	mutex_lock(&sSetupLock);
+	sReceivedSize = 0;
+	mutex_unlock(&sSetupLock);
 	status_t status = meson_uart_set_speed(115200);
 	if (status != B_OK)
 		return status;
 	meson_bluetooth_power(true);
 	snooze(200000);
 
+	// The speed comes first, as in Linux. Asked for its version before, a
+	// QCA9377 did not answer at 2 MBit/s any more.
 	uint32 version;
-	status = read_version(&version);
-	if (status == B_OK && rate != 115200) {
+	if (rate != 115200)
 		status = set_speed(rate, code);
-		if (status == B_OK)
-			status = read_version(&version);
-	}
+	if (status == B_OK)
+		status = read_version(&version);
 	if (status != B_OK) {
-		ERROR("no version from the controller: %s\n", strerror(status));
+		ERROR("no version from the controller at %" B_PRIu32 " baud: %s\n", rate,
+			strerror(status));
 		return status;
 	}
 
