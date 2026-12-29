@@ -5988,7 +5988,7 @@ static void ath10k_bss_info_changed(struct ieee80211_hw *hw,
 #endif
 
 int
-ath10k_hw_scan(struct ath10k *ar, struct ieee80211vap *vif, int active_ms, int passive_ms)
+ath10k_hw_scan(struct ath10k *ar, struct ieee80211vap *vif)
 {
 	struct ath10k_vif *arvif = ath10k_vif_to_arvif(vif);
 //	struct cfg80211_scan_request *req = &hw_req->req;
@@ -6027,8 +6027,6 @@ ath10k_hw_scan(struct ath10k *ar, struct ieee80211vap *vif, int active_ms, int p
 	ath10k_wmi_start_scan_init(ar, &arg);
 	arg.vdev_id = arvif->vdev_id;
 	arg.scan_id = ATH10K_SCAN_ID;
-	arg.dwell_time_active = active_ms;
-	arg.dwell_time_passive = passive_ms;
 
 	/* How many to scan */
 	nssid = MIN(ss->ss_nssid, WLAN_SCAN_PARAMS_MAX_SSID);
@@ -6036,6 +6034,8 @@ ath10k_hw_scan(struct ath10k *ar, struct ieee80211vap *vif, int active_ms, int p
 	/* Set passive if required */
 	if ((ss->ss_flags & IEEE80211_SCAN_ACTIVE) == 0)
 		arg.scan_ctrl_flags |= WMI_SCAN_FLAG_PASSIVE;
+	else if (nssid == 0)
+		arg.n_ssids = 1;	/* an empty one, to probe for any network */
 
 	/* Populate SSID list if needed */
 	if (nssid > 0) {
