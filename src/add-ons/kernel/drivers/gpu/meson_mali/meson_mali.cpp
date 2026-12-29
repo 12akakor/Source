@@ -142,8 +142,11 @@ gem_create(mali_file* file, void* userBuffer, size_t length)
 	status_t status = copy_in(request, userBuffer, length);
 	if (status != B_OK)
 		return status;
-	if ((request.flags & ~LIMA_BO_FLAG_HEAP) != 0 || request.pad != 0)
+	if ((request.flags != 0 && request.flags != LIMA_BO_FLAG_HEAP
+			&& request.flags != LIMA_HAIKU_BO_CACHED)
+		|| request.pad != 0) {
 		return B_BAD_VALUE;
+	}
 
 	MutexLocker locker(file->info->lock);
 	uint32 index;
@@ -151,8 +154,7 @@ gem_create(mali_file* file, void* userBuffer, size_t length)
 	if (status != B_OK)
 		return status;
 	mali_buffer* buffer;
-	status = create_buffer(file, request.size,
-		(request.flags & LIMA_BO_FLAG_HEAP) != 0, buffer);
+	status = create_buffer(file, request.size, request.flags, buffer);
 	if (status != B_OK)
 		return status;
 
@@ -182,6 +184,7 @@ gem_info(mali_file* file, void* userBuffer, size_t length, bool map)
 	request.va = buffer->address;
 	request.offset = 0;
 	area_id source = buffer->chunks[0];
+	bool cached = buffer->cached;
 	locker.Unlock();
 	if (!map)
 		return user_memcpy(userBuffer, &request, sizeof(request));
@@ -193,7 +196,8 @@ gem_info(mali_file* file, void* userBuffer, size_t length, bool map)
 	if (area < 0)
 		return area;
 	// a clone does not get the memory type of the original by itself
-	status = vm_set_area_memory_type(area, 0, B_WRITE_COMBINING_MEMORY);
+	if (!cached)
+		status = vm_set_area_memory_type(area, 0, B_WRITE_COMBINING_MEMORY);
 	if (status == B_OK) {
 		request.offset = (addr_t)address;
 		status = user_memcpy(userBuffer, &request, sizeof(request));
@@ -243,6 +247,31 @@ gem_wait(mali_file* file, void* userBuffer, size_t length)
 	uint64 job = buffer->lastJob;
 	locker.Unlock();
 	return wait_for_job(file->info, job, request.timeout_ns);
+}
+
+
+static status_t
+gem_sync(mali_file* file, void* userBuffer, size_t length)
+{
+	lima_haiku_gem_sync request;
+	status_t status = copy_in(request, userBuffer, length);
+	if (status != B_OK)
+		return status;
+	if (request.op == 0
+		|| (request.op & ~(LIMA_GEM_WAIT_READ | LIMA_GEM_WAIT_WRITE)) != 0) {
+		return B_BAD_VALUE;
+	}
+
+	MutexLocker locker(file->info->lock);
+	mali_buffer* buffer = lookup_buffer(file, request.handle);
+	if (buffer == NULL)
+		return B_BAD_VALUE;
+	buffer->references++;
+	locker.Unlock();
+	sync_buffer(buffer);
+	locker.Lock();
+	put_buffer(file, buffer);
+	return B_OK;
 }
 
 
@@ -468,6 +497,8 @@ mali_control(void* cookie, uint32 op, void* buffer, size_t length)
 			return gem_wait(file, buffer, length);
 		case LIMA_HAIKU_FENCE_WAIT:
 			return fence_wait(file, buffer, length);
+		case LIMA_HAIKU_GEM_SYNC:
+			return gem_sync(file, buffer, length);
 	}
 	return B_DEV_INVALID_IOCTL;
 }

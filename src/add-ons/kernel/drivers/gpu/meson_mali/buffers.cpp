@@ -8,16 +8,17 @@
 
 /*!	Buffers and address spaces.
 
-	A buffer is locked RAM that the CPU does not cache, with a range of its
-	file's address space. The GPU translates addresses with a page directory
-	and page tables, which are in such memory as well.
+	A buffer is locked RAM with a range of its file's address space. The CPU
+	does not cache it, unless the program asked for that. The GPU translates
+	addresses with a page directory and page tables, which are in uncached
+	memory as well.
 
 	The GPU keeps translations and may still have writes under way, so memory
 	is only freed while no job of its file runs: after each job the GPU is
 	reset and its MMUs leave the file's address space (end_job()).
 
 	The layout follows the bcm2711_v3d driver. All functions but
-	create_gpu_page() and delete_gpu_page() need the device lock.
+	create_gpu_page(), delete_gpu_page() and sync_buffer() need the device lock.
 */
 
 
@@ -36,11 +37,9 @@ static const uint32 kFirstAddress = B_PAGE_SIZE;
 static const uint32 kFirstHeapChunk = 32 * 1024;
 
 
-/*!	Writes back what the CPU's caches hold of new memory, and turns them off
-	for it.
-*/
-static status_t
-make_uncached(area_id area, void* address, size_t size)
+/*!	Writes back what the CPU's caches hold of the memory, and drops it. */
+static void
+flush_cpu_caches(void* address, size_t size)
 {
 	uint64 cacheType;
 	asm volatile("mrs %0, ctr_el0" : "=r"(cacheType));
@@ -50,12 +49,11 @@ make_uncached(area_id area, void* address, size_t size)
 		asm volatile("dc civac, %0" : : "r"(line) : "memory");
 	}
 	memory_full_barrier();
-	return vm_set_area_memory_type(area, 0, B_WRITE_COMBINING_MEMORY);
 }
 
 
 static area_id
-create_gpu_area(size_t size, void*& _address)
+create_gpu_area(size_t size, void*& _address, bool cached = false)
 {
 	virtual_address_restrictions virtualRestrictions = {};
 	physical_address_restrictions physicalRestrictions = {};
@@ -64,7 +62,10 @@ create_gpu_area(size_t size, void*& _address)
 		&virtualRestrictions, &physicalRestrictions, &_address);
 	if (area < 0)
 		return area;
-	status_t status = make_uncached(area, _address, size);
+	// The memory was cleared through the caches.
+	flush_cpu_caches(_address, size);
+	status_t status = cached ? B_OK
+		: vm_set_area_memory_type(area, 0, B_WRITE_COMBINING_MEMORY);
 	if (status != B_OK) {
 		delete_area(area);
 		return status;
@@ -184,7 +185,7 @@ add_memory(mali_file* file, mali_buffer* buffer, uint32 size)
 	}
 
 	void* memory;
-	area_id area = create_gpu_area(size, memory);
+	area_id area = create_gpu_area(size, memory, buffer->cached);
 	if (area < 0)
 		return area;
 
@@ -237,7 +238,7 @@ delete_buffer(mali_file* file, mali_buffer* buffer)
 	space that is large enough.
 */
 status_t
-create_buffer(mali_file* file, uint32 size, bool heap, mali_buffer*& _buffer)
+create_buffer(mali_file* file, uint32 size, uint32 flags, mali_buffer*& _buffer)
 {
 	if (size == 0 || size > BALANCER_WINDOW)
 		return B_BAD_VALUE;
@@ -257,19 +258,35 @@ create_buffer(mali_file* file, uint32 size, bool heap, mali_buffer*& _buffer)
 		return B_NO_MEMORY;
 	buffer->address = address;
 	buffer->size = size;
-	buffer->heap = heap;
+	buffer->heap = (flags & LIMA_BO_FLAG_HEAP) != 0;
+	buffer->cached = (flags & LIMA_HAIKU_BO_CACHED) != 0;
 	buffer->references = 1;
 	buffer->next = *link;
 	*link = buffer;
 
 	status_t status = add_memory(file, buffer,
-		heap ? std::min(size, kFirstHeapChunk) : size);
+		buffer->heap ? std::min(size, kFirstHeapChunk) : size);
 	if (status != B_OK) {
 		delete_buffer(file, buffer);
 		return status;
 	}
 	_buffer = buffer;
 	return B_OK;
+}
+
+
+/*!	Makes the CPU and the GPU see the same in \a buffer. The caller holds a
+	reference, so this needs no lock. Going by the addresses of the kernel's
+	area reaches what was cached through the program's area too.
+*/
+void
+sync_buffer(mali_buffer* buffer)
+{
+	if (!buffer->cached)
+		return;
+	area_info info;
+	if (get_area_info(buffer->chunks[0], &info) == B_OK)
+		flush_cpu_caches(info.address, buffer->size);
 }
 
 

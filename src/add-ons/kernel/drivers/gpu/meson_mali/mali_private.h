@@ -46,6 +46,7 @@ struct mali_buffer {
 	uint32			size;
 	uint32			backed;		// how much of it has memory; heaps grow
 	bool			heap;
+	bool			cached;		// by the CPU
 	int32			references;	// the handle and jobs
 	uint64			lastJob;
 	area_id			chunks[kMaxChunks];
@@ -143,8 +144,9 @@ uint32*		create_gpu_page(phys_addr_t& _physical);
 void		delete_gpu_page(uint32* page);
 status_t	create_address_space(mali_file* file);
 void		delete_address_space(mali_file* file);
-status_t	create_buffer(mali_file* file, uint32 size, bool heap,
+status_t	create_buffer(mali_file* file, uint32 size, uint32 flags,
 				mali_buffer*& _buffer);
+void		sync_buffer(mali_buffer* buffer);
 void		put_buffer(mali_file* file, mali_buffer* buffer);
 void		free_unused_buffers(mali_file* file);
 status_t	grow_heap(mali_file* file, mali_buffer* heap);

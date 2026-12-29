@@ -39,8 +39,8 @@ enum {
 		// struct drm_lima_get_param
 	LIMA_HAIKU_GEM_CREATE,
 		// struct drm_lima_gem_create. The memory starts out zeroed and is not
-		// cached by the CPU. B_NO_MEMORY once all buffers together would take
-		// more than half of the RAM.
+		// cached by the CPU, except with LIMA_HAIKU_BO_CACHED. B_NO_MEMORY once
+		// all buffers together would take more than half of the RAM.
 	LIMA_HAIKU_GEM_INFO,
 		// struct drm_lima_gem_info, offset is set to 0
 	LIMA_HAIKU_GEM_MMAP,
@@ -56,6 +56,13 @@ enum {
 		// for either op. B_TIMED_OUT if they are not done in time.
 	LIMA_HAIKU_FENCE_WAIT,
 		// struct lima_haiku_fence_wait
+	LIMA_HAIKU_GEM_SYNC,
+		// struct lima_haiku_gem_sync. For buffers with LIMA_HAIKU_BO_CACHED,
+		// does nothing for others. LIMA_GEM_WAIT_READ: before the CPU reads
+		// what the GPU wrote. LIMA_GEM_WAIT_WRITE: after the CPU wrote, before
+		// the job that uses it is submitted. Does not wait for jobs. What the
+		// CPU wrote must be synced before a job writes to the buffer, or it may
+		// end up over the results.
 };
 
 // All timeouts are absolute, in nanoseconds of system_time(). 0 only asks,
@@ -154,6 +161,11 @@ struct drm_lima_gem_wait {
 
 // Not part of the DRM interface
 
+#define LIMA_HAIKU_BO_CACHED	(1u << 31)
+	// a flag for LIMA_HAIKU_GEM_CREATE, not together with others: the CPU
+	// caches the buffer. The GPU does not look in the CPU's caches, so use
+	// LIMA_HAIKU_GEM_SYNC.
+
 struct lima_haiku_gem_close {
 	uint32	handle;	// in
 	uint32	pad;	// must be zero
@@ -162,6 +174,11 @@ struct lima_haiku_gem_close {
 struct lima_haiku_gem_submit {
 	struct drm_lima_gem_submit	submit;	// in
 	uint64						fence;	// out
+};
+
+struct lima_haiku_gem_sync {
+	uint32	handle;	// in
+	uint32	op;		// in, LIMA_GEM_WAIT_*
 };
 
 struct lima_haiku_fence_wait {

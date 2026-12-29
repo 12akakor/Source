@@ -61,6 +61,7 @@ struct buffer {
 
 struct client {
 	int		fd;
+	bool	cached;
 	buffer	scene;
 	buffer	heap;
 	buffer	image;
@@ -85,7 +86,8 @@ create_buffer(int fd, uint32 size, uint32 flags = 0)
 	drm_lima_gem_info info = {};
 	if (ioctl(fd, LIMA_HAIKU_GEM_CREATE, &create, sizeof(create)) != 0
 		|| (info.handle = create.handle) == 0
-		|| ioctl(fd, flags == 0 ? LIMA_HAIKU_GEM_MMAP : LIMA_HAIKU_GEM_INFO,
+		|| ioctl(fd, flags == LIMA_BO_FLAG_HEAP
+				? LIMA_HAIKU_GEM_INFO : LIMA_HAIKU_GEM_MMAP,
 			&info, sizeof(info)) != 0) {
 		printf("FAILED: buffer of %" B_PRIu32 " bytes: %s\n", size,
 			strerror(errno));
@@ -107,18 +109,30 @@ close_buffer(int fd, buffer& buffer)
 }
 
 
+static status_t
+sync_buffer(int fd, uint32 handle, uint32 op)
+{
+	lima_haiku_gem_sync request = { handle, op };
+	return ioctl(fd, LIMA_HAIKU_GEM_SYNC, &request, sizeof(request)) == 0
+		? B_OK : errno;
+}
+
+
+/*!	With \a cached, all that the CPU reads or writes is in cached buffers. */
 static client
-create_client()
+create_client(bool cached = false)
 {
 	client client;
+	client.cached = cached;
 	client.fd = open(LIMA_HAIKU_DEVICE_PATH, O_RDWR | O_CLOEXEC);
 	if (client.fd < 0) {
 		printf("FAILED: %s: %s\n", LIMA_HAIKU_DEVICE_PATH, strerror(errno));
 		exit(1);
 	}
-	client.scene = create_buffer(client.fd, kSceneSize);
+	const uint32 flags = cached ? LIMA_HAIKU_BO_CACHED : 0;
+	client.scene = create_buffer(client.fd, kSceneSize, flags);
 	client.heap = create_buffer(client.fd, kHeapSize, LIMA_BO_FLAG_HEAP);
-	client.image = create_buffer(client.fd, kImageSize + 2 * kGuard);
+	client.image = create_buffer(client.fd, kImageSize + 2 * kGuard, flags);
 
 	uint32 zeros = 0;
 	for (uint32 i = 0; i < (kImageSize + 2 * kGuard) / 4; i++)
@@ -162,6 +176,12 @@ create_client()
 		}
 		*list++ = 0;
 		*list++ = 0xbc000000;
+	}
+	if (cached) {
+		check(sync_buffer(client.fd, client.scene.handle, LIMA_GEM_WAIT_WRITE)
+				== B_OK
+			&& sync_buffer(client.fd, client.image.handle, LIMA_GEM_WAIT_WRITE)
+				== B_OK, "GEM_SYNC after writing");
 	}
 	return client;
 }
@@ -268,6 +288,10 @@ wait_for(client& client, uint64 fence)
 static void
 check_image(client& client, uint32 colour, const char* what)
 {
+	if (client.cached) {
+		check(sync_buffer(client.fd, client.image.handle, LIMA_GEM_WAIT_READ)
+			== B_OK, "GEM_SYNC before reading");
+	}
 	const uint32* image = client.image.memory;
 	uint32 wrong = 0;
 	uint32 first = 0;
@@ -304,6 +328,35 @@ test_frame(client& client, uint32 colour, bool balance, const char* what,
 }
 
 
+/*!	Without GEM_SYNC the CPU would see older frames that are in its caches,
+	and the GPU would not see the lists. An emulator does not show that.
+*/
+static void
+test_cached(client& uncached)
+{
+	client client = create_client(true);
+	for (uint32 i = 0; i < 20; i++) {
+		test_frame(client, 0xff123456 + i * 0x010203, (i & 1) != 0,
+			"frame in a cached buffer");
+	}
+
+	struct client* clients[] = { &uncached, &client };
+	for (uint32 i = 0; i < 2; i++) {
+		bigtime_t start = system_time();
+		volatile uint32 sum = 0;
+		for (uint32 round = 0; round < 100; round++) {
+			sync_buffer(clients[i]->fd, clients[i]->image.handle,
+				LIMA_GEM_WAIT_READ);
+			for (uint32 j = 0; j < kImageSize / 4; j++)
+				sum += clients[i]->image.memory[kGuard / 4 + j];
+		}
+		printf("%s: %" B_PRIdBIGTIME " us to sync and read 2.4 MB\n",
+			i == 0 ? "uncached" : "cached", system_time() - start);
+	}
+	close(client.fd);
+}
+
+
 static void
 test_refused(client& client)
 {
@@ -330,6 +383,18 @@ test_refused(client& client)
 	drm_lima_gem_create create = { 0xffffffff, 0, 0, 0 };
 	check(ioctl(client.fd, LIMA_HAIKU_GEM_CREATE, &create, sizeof(create)) != 0,
 		"a buffer of 4 GB is refused");
+	create.size = kGuard;
+	create.flags = LIMA_BO_FLAG_HEAP | LIMA_HAIKU_BO_CACHED;
+	check(ioctl(client.fd, LIMA_HAIKU_GEM_CREATE, &create, sizeof(create)) != 0,
+		"a cached heap is refused");
+	check(sync_buffer(client.fd, 9999, LIMA_GEM_WAIT_READ) == B_BAD_VALUE,
+		"GEM_SYNC of an unknown buffer is refused");
+	check(sync_buffer(client.fd, client.image.handle, 0) == B_BAD_VALUE
+			&& sync_buffer(client.fd, client.image.handle, 4) == B_BAD_VALUE,
+		"GEM_SYNC with an unknown op is refused");
+	check(sync_buffer(client.fd, client.image.handle, LIMA_GEM_WAIT_READ)
+		== B_OK, "GEM_SYNC of an uncached buffer does nothing");
+	create.flags = 0;
 	create.size = 0;
 	check(ioctl(client.fd, LIMA_HAIKU_GEM_CREATE, &create, sizeof(create)) != 0,
 		"an empty buffer is refused");
@@ -363,6 +428,7 @@ main()
 	test_frame(one, 0xff405060, true, "frame with the load balancer");
 	test_frame(two, 0xff708090, true, "frame of a second client");
 	check_image(one, 0xff405060, "the first client's image after it");
+	test_cached(one);
 
 	printf("300 frames of two clients\n");
 	fflush(stdout);
