@@ -74,7 +74,7 @@ extern "C" {
 #define HCI_EVENT_COMMAND_COMPLETE	0x0e
 #define HCI_EVENT_COMPLETED_PACKETS	0x13
 #define HCI_EVENT_VENDOR			0xff
-#define  VENDOR_VERSION				0x19
+#define  VENDOR_VERSION				0x02
 #define  VENDOR_TLV					0x04
 
 #define MAX_FIRMWARE_SIZE			(1024 * 1024)
@@ -149,6 +149,10 @@ static uint8 sAwaitedStart[3];
 static size_t sAwaitedStartSize;
 static uint8 sSetupEvent[HCI_MAX_EVENT_SIZE];
 static size_t sSetupEventSize;
+
+// what came in since the last command of the setup, for the log
+static uint8 sReceived[64];
+static size_t sReceivedSize;
 
 
 //	#pragma mark - flow control
@@ -272,6 +276,13 @@ receive(const uint8* data, size_t length)
 			sType = 0;
 		}
 		return;
+	}
+
+	if (atomic_get(&sReady) == 0) {
+		MutexLocker locker(sSetupLock);
+		size_t size = min_c(length, sizeof(sReceived) - sReceivedSize);
+		memcpy(sReceived + sReceivedSize, data, size);
+		sReceivedSize += size;
 	}
 
 	for (size_t i = 0; i < length; i++) {
@@ -449,6 +460,7 @@ send_command(uint16 opcode, const void* parameters, uint8 length,
 		;
 
 	MutexLocker setupLocker(sSetupLock);
+	sReceivedSize = 0;
 	sAwaitedCode = eventCode;
 	sAwaitedStartSize = startSize;
 	memcpy(sAwaitedStart, start, startSize);
@@ -626,6 +638,9 @@ load_firmware(uint32 version, uint8 rateCode)
 		return status;
 	}
 
+	// Linux gives the controller this time to start the patch
+	snooze(10000);
+
 	snprintf(name, sizeof(name), "nvm_%08" B_PRIx32 ".bin", version);
 	status = read_firmware_file(name, &data, &size);
 	if (status != B_OK)
@@ -637,6 +652,16 @@ load_firmware(uint32 version, uint8 rateCode)
 	if (status != B_OK)
 		ERROR("loading %s failed: %s\n", name, strerror(status));
 	return status;
+}
+
+
+static void
+log_received()
+{
+	MutexLocker locker(sSetupLock);
+	ERROR("%" B_PRIuSIZE " bytes since the last command%s\n", sReceivedSize,
+		sReceivedSize == sizeof(sReceived) ? ", or more" : "");
+	dump_block((const char*)sReceived, sReceivedSize, "h4qca: ");
 }
 
 
@@ -757,6 +782,7 @@ bring_up(const h4qca_driver* driver)
 		status = setup_controller(kSpeeds[i].rate, kSpeeds[i].code);
 		if (status == B_OK)
 			break;
+		log_received();
 		meson_uart_dump_state();
 		if (status == B_ENTRY_NOT_FOUND)
 			break;
