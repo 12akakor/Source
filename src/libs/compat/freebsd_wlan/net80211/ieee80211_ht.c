@@ -172,7 +172,7 @@ ieee80211_ht_init(void)
 	/*
 	 * Setup HT parameters that depends on the clock frequency.
 	 */
-	ieee80211_ampdu_age = msecs_to_ticks(500);
+	ieee80211_ampdu_age = msecs_to_ticks(100);
 	ieee80211_addba_timeout = msecs_to_ticks(250);
 	ieee80211_addba_backoff = msecs_to_ticks(10*1000);
 	ieee80211_bar_timeout = msecs_to_ticks(250);
@@ -1377,6 +1377,7 @@ ieee80211_ht_node_age(struct ieee80211_node *ni)
 {
 	struct ieee80211vap *vap = ni->ni_vap;
 	uint8_t tid;
+	int last;
 
 	KASSERT(ni->ni_flags & IEEE80211_NODE_HT, ("not an HT sta"));
 
@@ -1399,7 +1400,16 @@ ieee80211_ht_node_age(struct ieee80211_node *ni)
 			 * frame; flush the reorder buffer.
 			 */
 			vap->iv_stats.is_ampdu_rx_age += rap->rxa_qframes;
-			ampdu_rx_flush(ni, rap);
+			/*
+			 * Also move the window behind the last frame, or the
+			 * next one is held back for the same gap again.
+			 */
+			for (last = rap->rxa_wnd - 1; last > 0; last--) {
+				if (mbufq_len(&rap->rxa_mq[last]) != 0)
+					break;
+			}
+			ampdu_rx_flush_upto(ni, rap,
+			    IEEE80211_SEQ_ADD(rap->rxa_start, last + 1));
 		}
 	}
 }

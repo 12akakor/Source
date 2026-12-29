@@ -330,6 +330,7 @@ Fw Mode/SubMode Mask
 #define HI_ACS_FLAGS_ALT_DATA_CREDIT_SIZE     (1 << 2)
 /* ... and these for its answer */
 #define HI_ACS_FLAGS_SDIO_SWAP_MAILBOX_FW_ACK (1 << 16)
+#define HI_ACS_FLAGS_SDIO_REDUCE_TX_COMPL_FW_ACK (1 << 17)
 
 /*
  * CONSOLE FLAGS

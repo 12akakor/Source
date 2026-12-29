@@ -91,11 +91,19 @@ struct athp_sdio_int_regs {
 	__le32		int_status_enable;
 } __packed;
 
+/* The start of an HTC message with a frame to send */
+struct athp_sdio_frame {
+	struct ath10k_htc_hdr	htc_hdr;
+	struct htt_cmd_hdr	cmd_hdr;
+	struct htt_data_tx_desc	cmd_tx;
+} __packed;
+
 /* An HTC message on its way to the chip */
 struct athp_sdio_tx {
 	STAILQ_ENTRY(athp_sdio_tx) next;
 	uint32_t		addr;
 	uint32_t		len;
+	int			credits;
 	uint8_t			data[];
 };
 
@@ -114,10 +122,11 @@ struct ath10k_sdio {
 	/* Only used by the interrupt thread */
 	uint8_t			*rx_buf;
 
-	/* Protects tx_queue, started and failed */
+	/* Protects tx_queue, frame_queue, started and failed */
 	struct mtx		tx_mtx;
 	char			tx_mtx_buf[16];
 	STAILQ_HEAD(, athp_sdio_tx) tx_queue;
+	STAILQ_HEAD(, athp_sdio_tx) frame_queue; /* waits for credits */
 	bool			started;
 	bool			failed;
 	struct taskqueue	*tx_taskq;
