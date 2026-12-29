@@ -47,9 +47,7 @@ extern	bool ath10k_mac_is_peer_wep_key_set(struct ath10k *ar, const u8 *addr, u8
 /* scanning */
 extern	void __ath10k_scan_finish(struct ath10k *ar);
 extern	void ath10k_scan_finish(struct ath10k *ar);
-extern	int ath10k_hw_scan(struct ath10k *ar, struct ieee80211vap *vap,
-	    int active_ms,
-	    int passive_ms);
+extern	int ath10k_hw_scan(struct ath10k *ar, struct ieee80211vap *vap);
 extern	void ath10k_cancel_hw_scan(struct ath10k *ar,
 	    struct ieee80211vap *vap);
 
