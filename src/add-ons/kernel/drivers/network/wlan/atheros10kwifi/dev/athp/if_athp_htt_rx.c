@@ -2376,6 +2376,19 @@ static void ath10k_htt_rx_handler_hl(struct ath10k_htt *htt,
 		    len - offset - hdr_len, tid);
 	}
 
+	if (len > offset + hdr_len + (add_iv ? 8 : 0)) {
+		size_t llc = offset + hdr_len + (add_iv ? 8 : 0);
+		int seq = ath10k_htt_ping_seq(data + llc, len - llc, 0);
+
+		if (seq >= 0 && seq == htt->ping.seq) {
+			ath10k_warn(ar, "ping %d, length %zu: written %d us, "
+			    "sent %d us, answer %d us\n", seq, len - llc,
+			    (int)(htt->ping.written - htt->ping.queued),
+			    (int)(htt->ping.sent - htt->ping.queued),
+			    (int)(system_time() - htt->ping.queued));
+		}
+	}
+
 	m_adj(skb->m, offset);
 	ath10k_process_rx(ar, status, skb);
 	return;

@@ -176,6 +176,9 @@ void ath10k_txrx_tx_unref(struct ath10k_htt *htt,
 
 	trace_ath10k_txrx_tx_unref(ar, tx_done->msdu_id);
 
+	if (tx_done->msdu_id == htt->ping.msdu_id && htt->ping.sent == 0)
+		htt->ping.sent = system_time();
+
 	/* The key exchange fails without a message otherwise */
 	if ((msdu->m->m_flags & M_EAPOL) != 0) {
 		ath10k_warn(ar, "sent key frame, discard %d, no ack %d, success %d\n",
