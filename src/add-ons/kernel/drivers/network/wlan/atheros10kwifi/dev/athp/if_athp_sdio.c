@@ -581,6 +581,10 @@ athp_sdio_frame_written(struct ath10k *ar, struct athp_sdio_tx *tx)
 	    &((struct athp_sdio_frame *)tx->data)->cmd_tx;
 	struct htt_tx_done tx_done = {};
 
+	if (__le16_to_cpu(desc->id) == ar->htt.ping.msdu_id &&
+	    ar->htt.ping.written == 0)
+		ar->htt.ping.written = system_time();
+
 	if ((__le16_to_cpu(desc->flags1) &
 	    HTT_DATA_TX_DESC_FLAGS1_TX_COMPLETE) != 0)
 		return;
