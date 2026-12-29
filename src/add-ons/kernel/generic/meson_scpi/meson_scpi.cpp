@@ -217,6 +217,19 @@ get_temperature(int32* _celsius)
 // #pragma mark - module
 
 
+/*!	Test cards only. */
+static void
+log_registers(volatile uint32* registers)
+{
+	const uint32 kOffsets[] = { 0xa0, 0x24, 0x28, 0x2c };
+	for (size_t i = 0; i < B_COUNT_OF(kOffsets); i++) {
+		power_off_log("reading %#" B_PRIx64 "\n", kAlwaysOnBase + kOffsets[i]);
+		power_off_log("%#" B_PRIx64 ": %#" B_PRIx32 "\n",
+			kAlwaysOnBase + kOffsets[i], registers[kOffsets[i] / 4]);
+	}
+}
+
+
 /*!	Takes away what could wake the machine as soon as it is off. That is CEC,
 	which RenkuOS does not use, and the power key: a low level of its pin is a
 	pressed key, and the boot loader can leave the pin as an output that is low.
@@ -233,12 +246,7 @@ prepare_power_off(bool reboot, void*)
 		B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA, (void**)&registers);
 	if (area < 0)
 		return;
-	const uint32 kOffsets[] = { 0xa0, 0x24, 0x28 };
-	for (size_t i = 0; i < B_COUNT_OF(kOffsets); i++) {
-		power_off_log("reading %#" B_PRIx64 "\n", kAlwaysOnBase + kOffsets[i]);
-		power_off_log("%#" B_PRIx64 ": %#" B_PRIx32 "\n",
-			kAlwaysOnBase + kOffsets[i], registers[kOffsets[i] / 4]);
-	}
+	log_registers(registers);
 	registers[kCECSettings] &= ~0xff;
 	if (fdt_node_check_compatible(gFDT, 0, "amlogic,s905x") == 0) {
 		// the pull-up first, for the pin not to float
@@ -247,6 +255,9 @@ prepare_power_off(bool reboot, void*)
 		registers[kPinDirection] |= kPowerKeyInput;
 	}
 	device_barrier();
+	snooze(10000);
+	power_off_log("after the change\n");
+	log_registers(registers);
 	delete_area(area);
 }
 
