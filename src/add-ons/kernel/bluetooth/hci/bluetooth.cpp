@@ -616,9 +616,6 @@ bluetooth_std_ops(int32 op, ...)
 				return sLinkChangeSemaphore;
 			}
 
-			// status = InitializeAclConnectionThread();
-			ERROR("%s: Connection Thread error\n", __func__);
-
 			add_debugger_command("btLocalDevices", &dump_bluetooth_devices,
 				"Lists Bluetooth LocalDevices registered in the Stack");
 
@@ -634,7 +631,6 @@ bluetooth_std_ops(int32 op, ...)
 			put_module(NET_STACK_MODULE_NAME);
 			put_module(BT_CORE_DATA_MODULE_NAME);
 			remove_debugger_command("btLocalDevices", &dump_bluetooth_devices);
-			// status_t status = QuitAclConnectionThread();
 
 			return B_OK;
 		}
