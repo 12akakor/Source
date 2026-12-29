@@ -50,6 +50,12 @@ static const phys_addr_t kMemoryBase = 0xc8013000;
 static const phys_addr_t kAlwaysOnBase = 0xc8100000;
 static const uint32 kCECSettings = 0xa0 / 4;
 
+// Pins of bank GPIOAO, as in NetBSD's mesongxl_pinctrl.c
+static const uint32 kPinDirection = 0x24 / 4;
+static const uint32 kPinPull = 0x2c / 4;
+static const uint32 kPowerKeyInput = 1 << 2;		// GPIOAO_2
+static const uint32 kPowerKeyPull = 1 << 2 | 1 << 18;	// on, and up
+
 // registers of a doorbell
 static const uint32 kSet = 0x0 / 4;
 static const uint32 kState = 0x4 / 4;
@@ -211,8 +217,22 @@ get_temperature(int32* _celsius)
 // #pragma mark - module
 
 
-/*!	Switches CEC off for the time that the machine is off: RenkuOS does not use
-	it, and it could wake the machine.
+/*!	Test cards only. */
+static void
+log_registers(volatile uint32* registers)
+{
+	const uint32 kOffsets[] = { 0xa0, 0x24, 0x28, 0x2c };
+	for (size_t i = 0; i < B_COUNT_OF(kOffsets); i++) {
+		power_off_log("reading %#" B_PRIx64 "\n", kAlwaysOnBase + kOffsets[i]);
+		power_off_log("%#" B_PRIx64 ": %#" B_PRIx32 "\n",
+			kAlwaysOnBase + kOffsets[i], registers[kOffsets[i] / 4]);
+	}
+}
+
+
+/*!	Takes away what could wake the machine as soon as it is off. That is CEC,
+	which RenkuOS does not use, and the power key: a low level of its pin is a
+	pressed key, and the boot loader can leave the pin as an output that is low.
 */
 static void
 prepare_power_off(bool reboot, void*)
@@ -226,14 +246,18 @@ prepare_power_off(bool reboot, void*)
 		B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA, (void**)&registers);
 	if (area < 0)
 		return;
-	const uint32 kOffsets[] = { 0xa0, 0x24, 0x28 };
-	for (size_t i = 0; i < B_COUNT_OF(kOffsets); i++) {
-		power_off_log("reading %#" B_PRIx64 "\n", kAlwaysOnBase + kOffsets[i]);
-		power_off_log("%#" B_PRIx64 ": %#" B_PRIx32 "\n",
-			kAlwaysOnBase + kOffsets[i], registers[kOffsets[i] / 4]);
-	}
+	log_registers(registers);
 	registers[kCECSettings] &= ~0xff;
+	if (fdt_node_check_compatible(gFDT, 0, "amlogic,s905x") == 0) {
+		// the pull-up first, for the pin not to float
+		registers[kPinPull] |= kPowerKeyPull;
+		device_barrier();
+		registers[kPinDirection] |= kPowerKeyInput;
+	}
 	device_barrier();
+	snooze(10000);
+	power_off_log("after the change\n");
+	log_registers(registers);
 	delete_area(area);
 }
 
