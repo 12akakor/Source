@@ -50,6 +50,8 @@ int
 ath10k_compl_wait(struct ath10k_compl *p, const char *str,
     struct mtx *m, int timo)
 {
+	int end;
+
 	/* Ensure timeout isn't 0; we don't have a mutex here */
 	/* XXX TODO: convert these to mutexes! */
 	if (timo == 0) {
@@ -60,23 +62,19 @@ ath10k_compl_wait(struct ath10k_compl *p, const char *str,
 		timo = (timo * hz) / 1000;
 	}
 
-	if (timo < 20)
-		timo = 20;
-
-	/* Already done? don't bother sleeping */
-	if (atomic_load_int(&p->done) != 0)
-		return 1;
-
-	(void) mtx_sleep(p, m, 0, str, timo);
-
 	/*
-	 * Linux compat hack - return 0 if we timed out; else the 'time left'.
-	 *
-	 * shortcut: the mutex isn't held by who sets done, so a wakeup just
-	 * before the sleep only shows here, after the timeout. Give the
-	 * completion its own mutex when that delay is seen.
+	 * The mutex isn't held by who sets done, so a wakeup can come just
+	 * before the sleep and get lost. Sleep in short steps, to see it soon.
 	 */
-	return atomic_load_int(&p->done) != 0;
+	end = ticks + timo;
+	while (atomic_load_int(&p->done) == 0) {
+		if ((int)(ticks - end) >= 0)
+			return 0;
+		(void) mtx_sleep(p, m, 0, str, 20);
+	}
+
+	/* Linux compat hack - return 0 if we timed out; else the 'time left' */
+	return 1;
 }
 
 void

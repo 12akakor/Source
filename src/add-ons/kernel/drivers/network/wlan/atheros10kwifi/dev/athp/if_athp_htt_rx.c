@@ -2220,10 +2220,13 @@ static void ath10k_htt_rx_handler_hl(struct ath10k_htt *htt,
 	rx_desc = (struct htt_hl_rx_desc *)(data + offset);
 	offset += rx->fw_desc.len;
 	/*
-	 * A frame that was not encrypted can have a descriptor of just "info".
-	 * With the frame behind it, all of *rx_desc is still in the message.
+	 * A frame that was not encrypted can have a descriptor of just "info",
+	 * and the later parts of an A-MSDU have none at all. With the frame
+	 * behind it, all of *rx_desc is still in the message.
 	 */
-	if (num_mpdu_ranges == 0 || rx->fw_desc.len < sizeof(rx_desc->info)
+	first_msdu = (rx->fw_desc.flags & FW_RX_DESC_FLAGS_FIRST_MSDU) != 0;
+	if (num_mpdu_ranges == 0
+	    || (first_msdu && rx->fw_desc.len < sizeof(rx_desc->info))
 	    || len < offset + sizeof(*wh))
 		goto invalid;
 	wh = (struct ieee80211_frame *)(data + offset);
@@ -2243,10 +2246,9 @@ static void ath10k_htt_rx_handler_hl(struct ath10k_htt *htt,
 
 	peer_id = __le16_to_cpu(rx->hdr.peer_id);
 	tid = MS(rx->hdr.info0, HTT_RX_INDICATION_HL_INFO0_EXT_TID);
-	info = __le32_to_cpu(rx_desc->info);
+	info = first_msdu ? __le32_to_cpu(rx_desc->info) : 0;
 	pn = __le32_to_cpu(rx_desc->pn_31_0)
 	    | (u64)(__le32_to_cpu(rx_desc->pn_63_32) & 0xffff) << 32;
-	first_msdu = (rx->fw_desc.flags & FW_RX_DESC_FLAGS_FIRST_MSDU) != 0;
 
 	ATHP_DATA_LOCK(ar);
 	if (peer_id < ATH10K_MAX_NUM_PEER_IDS)
