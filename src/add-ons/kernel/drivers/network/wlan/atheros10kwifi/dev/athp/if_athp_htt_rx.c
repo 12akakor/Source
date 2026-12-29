@@ -2382,10 +2382,14 @@ static void ath10k_htt_rx_handler_hl(struct ath10k_htt *htt,
 
 		if (seq >= 0 && seq == htt->ping.seq) {
 			ath10k_warn(ar, "ping %d, length %zu: written %d us, "
-			    "sent %d us, answer %d us\n", seq, len - llc,
+			    "sent %d us, answer %d us, chip %u %u, host %u\n",
+			    seq, len - llc,
 			    (int)(htt->ping.written - htt->ping.queued),
 			    (int)(htt->ping.sent - htt->ping.queued),
-			    (int)(system_time() - htt->ping.queued));
+			    (int)(system_time() - htt->ping.queued),
+			    __le32_to_cpu(rx->ppdu.tsf),
+			    __le32_to_cpu(rx->ppdu.usec_timestamp),
+			    (u32)system_time());
 		}
 	}
 
