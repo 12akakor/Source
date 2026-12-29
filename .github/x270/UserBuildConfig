@@ -8,3 +8,7 @@ SEARCH on <x270>x270-test = [ FDirName $(HAIKU_TOP) .github x270 ] ;
 AddFilesToHaikuImage home : <x270>x270-test ;
 AddFilesToHaikuImage home tests : timezone_test random_test urandom_speed ;
 AddDriversToHaikuImage misc : urandom_old ;
+# The network time is written to the hardware clock, which is taken to run in
+# local time. With the default zone, the clock of the laptop would end up wrong.
+SEARCH on "<x270>Time settings" = [ FDirName $(HAIKU_TOP) .github x270 ] ;
+AddFilesToHaikuImage home config settings : "<x270>Time settings" ;
