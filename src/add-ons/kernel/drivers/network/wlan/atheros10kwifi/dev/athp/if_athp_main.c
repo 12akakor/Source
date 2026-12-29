@@ -670,10 +670,7 @@ athp_scan_start(struct ieee80211com *ic)
 	if (vap == NULL)
 		return;
 
-	/*
-	 * For now - active scan, hard-coded 200ms active/passive dwell times.
-	 */
-	ret = ath10k_hw_scan(ar, vap, 200, 200);
+	ret = ath10k_hw_scan(ar, vap);
 
 	if (ret != 0) {
 		ath10k_err(ar, "%s: ath10k_hw_scan failed; ret=%d\n",
