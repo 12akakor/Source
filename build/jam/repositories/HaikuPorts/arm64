@@ -4,7 +4,7 @@ RemotePackageRepository HaikuPorts
 	:
 	# architecture "any" packages
 	autoconf_archive-2024.10.16-1
-	bash_completion-2.14.0-1
+	bash_completion-2.18.0-1
 	build-1.5.0-1
 	build_python3.14-1.5.0-1
 	build_python310-1.5.0-1
@@ -17,8 +17,8 @@ RemotePackageRepository HaikuPorts
 	flit_core_python310-3.12.0-1
 	gettext_doc-1.0-1
 	gtk_doc-1.36.0-2
-	haikuporter-1.5.3-1
-	haikuporter_tools-1.5.3-1
+	haikuporter-1.5.3-3
+	haikuporter_tools-1.5.3-3
 	installer-1.0.1-1
 	installer_python3.14-1.0.1-1
 	installer_python310-1.0.1-1
@@ -60,13 +60,15 @@ RemotePackageRepository HaikuPorts
 	setuptools_python3.14-82.0.1-1
 	setuptools_python310-82.0.1-1
 	six-1.15.0-6
+	six_python3.14-1.17.0-1
 	six_python310-1.17.0-1
 	sounds_community-0.1-1
 	sounds_community_default-0.1-1
 	texi2html-1.82-2
 	tomli-2.0.1-6
-	tomli_python310-2.0.1-6
+	tomli_python310-2.5.0-1
 	typing_extensions-4.12.2-2
+	typing_extensions_python3.14-4.12.2-3
 	typing_extensions_python310-4.12.2-3
 	wheel-0.47.0-1
 	wheel_python3.14-0.47.0-1
@@ -75,7 +77,7 @@ RemotePackageRepository HaikuPorts
 	# repository architecture packages
 	# primary architecture (arm64)
 	autoconf-2.72-1
-	automake-1.18.1-1
+	automake-1.19-1
 	bash-5.3.015-1
 	bc-1.07.1-2
 	benchmark-1.9.4-1
@@ -84,12 +86,13 @@ RemotePackageRepository HaikuPorts
 	bison-3.8.2-1
 	brotli-1.2.1-2
 	brotli_devel-1.2.1-2
+	brotli_python3.14-1.2.1-2
 	brotli_python310-1.2.1-2
 	bzip2-1.0.8-3
 	bzip2_devel-1.0.8-3
 	cdrtools-3.02~a09-2
 	cdrtools_devel-3.02~a09-2
-	cmake-4.4.4-1
+	cmake-4.5.0-1
 	coreutils-9.12-1
 	curl-8.23.0-1
 	curl_devel-8.23.0-1
@@ -98,18 +101,18 @@ RemotePackageRepository HaikuPorts
 	diffutils-3.12-1
 	doxygen-1.14.0-1
 	ed-1.22.4-1
-	expat-2.10.0-1
-	expat_devel-2.10.0-1
+	expat-2.11.0-1
+	expat_devel-2.11.0-1
 	fdk_aac-2.0.2-4
 	fdk_aac_devel-2.0.2-4
 	ffmpeg6-6.1.6-1
 	ffmpeg6_avdevice-6.1.6-1
 	ffmpeg6_devel-6.1.6-1
 	ffmpeg6_tools-6.1.6-1
-	ffmpeg8-8.1.2-2
-	ffmpeg8_avdevice-8.1.2-2
-	ffmpeg8_devel-8.1.2-2
-	ffmpeg8_tools-8.1.2-2
+	ffmpeg8-8.1.3-1
+	ffmpeg8_avdevice-8.1.3-1
+	ffmpeg8_devel-8.1.3-1
+	ffmpeg8_tools-8.1.3-1
 	file-5.43-2
 	file_devel-5.43-2
 	findutils-4.9.0-3
@@ -129,12 +132,12 @@ RemotePackageRepository HaikuPorts
 	game_music_emu-0.6.5-1
 	game_music_emu_devel-0.6.5-1
 	gawk-5.3.0-1
-	gcc-13.3.0_2023_08_10-7
-	gcc_fortran-13.3.0_2023_08_10-7
-	gcc_jit-13.3.0_2023_08_10-7
-	gcc_jit_devel-13.3.0_2023_08_10-7
-	gcc_syslibs-13.3.0_2023_08_10-7
-	gcc_syslibs_devel-13.3.0_2023_08_10-7
+	gcc-13.3.0_2023_08_10-8
+	gcc_fortran-13.3.0_2023_08_10-8
+	gcc_jit-13.3.0_2023_08_10-8
+	gcc_jit_devel-13.3.0_2023_08_10-8
+	gcc_syslibs-13.3.0_2023_08_10-8
+	gcc_syslibs_devel-13.3.0_2023_08_10-8
 	gettext-1.0-1
 	gettext_devel-1.0-1
 	gettext_libintl-1.0-1
@@ -152,12 +155,12 @@ RemotePackageRepository HaikuPorts
 	git_scalar-2.56.0-1
 	git_svn-2.56.0-1
 	git_web-2.56.0-1
-	glib2-2.90.1-9
-	glib2_devel-2.90.1-9
+	glib2-2.90.1-10
+	glib2_devel-2.90.1-10
 	gmp-6.3.0-1
 	gmp_devel-6.3.0-1
-	gobject_introspection-1.86.0-9
-	gobject_introspection_devel-1.86.0-9
+	gobject_introspection-1.86.0-10
+	gobject_introspection_devel-1.86.0-10
 	gperf-3.1-1
 	graphite2-1.3.14-4
 	graphite2_devel-1.3.14-4
@@ -184,9 +187,9 @@ RemotePackageRepository HaikuPorts
 	ladspa_sdk_devel-1.17-1
 	lame-3.100-4
 	lame_devel-3.100-4
-	lcms-2.19.1-1
-	lcms_devel-2.19.1-1
-	lcms_tools-2.19.1-1
+	lcms-2.20-1
+	lcms_devel-2.20-1
+	lcms_tools-2.20-1
 	less-710-1
 	libass-0.17.5-2
 	libass_devel-0.17.5-2
@@ -310,7 +313,7 @@ RemotePackageRepository HaikuPorts
 	pkgconf-1.5.3-2
 	pkgconf_devel-1.5.3-2
 	pkgconfig-0.29.2-4
-	python3.10-3.10.22-1
+	python3.10-3.10.22-2
 	python3.14-3.14.10-1
 	qrencode_kdl-3.4.4-2
 	qrencode_kdl_devel-3.4.4-2
@@ -328,8 +331,8 @@ RemotePackageRepository HaikuPorts
 	speex_devel-1.2.1-2
 	speexdsp-1.2.1-1
 	speexdsp_devel-1.2.1-1
-	sqlite-3.53.4.0-1
-	sqlite_devel-3.53.4.0-1
+	sqlite-3.54.1.0-1
+	sqlite_devel-3.54.1.0-1
 	swig-4.4.1-1
 	tar-1.35-2
 	tcpdump-4.99.7-1
@@ -341,7 +344,7 @@ RemotePackageRepository HaikuPorts
 	vision-0.10.6-3
 	wget-1.24.5-2
 	which-2.21-6
-	wpa_supplicant-2.11.haiku.1-2
+	wpa_supplicant-2.11.haiku.1-4
 	xz_utils-5.8.4-1
 	xz_utils_devel-5.8.4-1
 	yasm-1.3.0-5
