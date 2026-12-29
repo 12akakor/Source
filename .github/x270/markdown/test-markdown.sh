@@ -48,6 +48,29 @@ translate /tmp/md-large.md /tmp/md-large.html HTML >/dev/null 2>&1
 [ ! -s /tmp/md-large.html ] && pass "a file over 16 MiB is refused" \
 	|| bad "a file over 16 MiB is refused"
 
+# table <columns> <rows>: a wide header and one letter per row
+table() {
+	awk -v c="$1" -v r="$2" 'BEGIN {
+		for (i = 0; i < c; i++) printf "|a"; print "|"
+		for (i = 0; i < c; i++) printf "|-"; print "|"
+		for (i = 0; i < r; i++) print "b" }'
+}
+table 10000 100000 > /tmp/md-wide.md
+rm -f /tmp/md-wide.html
+translate /tmp/md-wide.md /tmp/md-wide.html HTML >/dev/null 2>&1
+size=$(stat -c %s /tmp/md-wide.html 2>/dev/null || echo 0)
+[ "$size" -gt 0 ] && [ "$size" -lt 1000000 ] \
+	&& pass "10,000 columns and 100,000 rows give $size bytes of HTML" \
+	|| bad "10,000 columns and 100,000 rows give $size bytes of HTML"
+table 32 1500000 > /tmp/md-sparse.md
+for t in HTML TEXT; do
+	rm -f /tmp/md-sparse.out
+	translate /tmp/md-sparse.md /tmp/md-sparse.out $t >/dev/null 2>&1
+	[ ! -s /tmp/md-sparse.out ] && pass "over 128 MiB of $t is refused" \
+		|| bad "over 128 MiB of $t is refused"
+done
+rm -f /tmp/md-wide.* /tmp/md-sparse.*
+
 # the type the registrar gives a .md file: text/plain, so only the name
 # tells it is Markdown
 cp documents/features.md /tmp/md-typed.md
