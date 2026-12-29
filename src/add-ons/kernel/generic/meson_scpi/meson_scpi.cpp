@@ -28,6 +28,7 @@
 
 #include <ByteOrder.h>
 #include <KernelExport.h>
+#include <kernel.h>
 #include <lock.h>
 #include <util/AutoLock.h>
 
@@ -43,6 +44,11 @@ extern void* gFDT;
 
 static const phys_addr_t kDoorbellBase = 0xc883c000;
 static const phys_addr_t kMemoryBase = 0xc8013000;
+
+// Always-on registers. The low byte of this one tells the firmware what to do
+// with HDMI CEC while the machine is off; Beelink's Android writes it.
+static const phys_addr_t kAlwaysOnBase = 0xc8100000;
+static const uint32 kCECSettings = 0xa0 / 4;
 
 // registers of a doorbell
 static const uint32 kSet = 0x0 / 4;
@@ -205,9 +211,31 @@ get_temperature(int32* _celsius)
 // #pragma mark - module
 
 
+/*!	Switches CEC off for the time that the machine is off: RenkuOS does not use
+	it, and it could wake the machine.
+*/
+static void
+prepare_power_off(bool reboot, void*)
+{
+	if (reboot)
+		return;
+
+	volatile uint32* registers;
+	area_id area = map_physical_memory("meson always-on", kAlwaysOnBase,
+		B_PAGE_SIZE, B_ANY_KERNEL_ADDRESS,
+		B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA, (void**)&registers);
+	if (area < 0)
+		return;
+	registers[kCECSettings] &= ~0xff;
+	device_barrier();
+	delete_area(area);
+}
+
+
 static void
 uninit()
 {
+	unregister_kernel_shutdown_hook(&prepare_power_off, NULL);
 	if (sDoorbellArea >= 0)
 		delete_area(sDoorbellArea);
 	if (sMemoryArea >= 0)
@@ -242,7 +270,12 @@ init()
 		volatile uint32* toSCP = sDoorbells + channels[i]->toSCP / 4;
 		toSCP[kClear] = toSCP[kState];
 	}
-	return B_OK;
+
+	status_t status = register_kernel_shutdown_hook(&prepare_power_off, NULL,
+		NULL);
+	if (status != B_OK)
+		uninit();
+	return status;
 }
 
 
