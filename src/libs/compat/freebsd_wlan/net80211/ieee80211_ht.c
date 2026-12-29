@@ -805,7 +805,8 @@ ampdu_dispatch(struct ieee80211_node *ni, struct mbuf *m)
 {
 	m->m_flags |= M_AMPDU_MPDU;	/* bypass normal processing */
 	/* NB: rssi and noise are ignored w/ M_AMPDU_MPDU set */
-	(void) ieee80211_input(ni, m, 0, 0);
+	/* The frame may be decrypted already, so pass its status again */
+	(void) ni->ni_vap->iv_input(ni, m, ieee80211_get_rx_params_ptr(m), 0, 0);
 }
 
 static int
@@ -1074,7 +1075,7 @@ again:
 		/*
 		 * First frame in window.
 		 */
-		if (rap->rxa_qframes != 0) {
+		if (rap->rxa_qframes != 0 && (!amsdu || amsdu_end)) {
 			/*
 			 * Dispatch as many packets as we can.
 			 */

@@ -413,7 +413,7 @@ ath10k_install_key(struct ath10k_vif *arvif, const struct athp_crypto_key *key,
 		return ret;
 
 	time_left = ath10k_compl_wait(&ar->install_key_done, "install_key",
-	    &ar->sc_conf_mtx, 3);
+	    &ar->sc_conf_mtx, 3000);
 	if (time_left == 0)
 		return -ETIMEDOUT;
 
@@ -4571,7 +4571,7 @@ ath10k_offchan_tx_work(void *arg, int npending)
 
 		time_left =
 		ath10k_compl_wait(&ar->offchan_tx_completed, "ofchn_tx",
-		    &ar->sc_conf_mtx, 3);
+		    &ar->sc_conf_mtx, 3000);
 		if (time_left == 0)
 			ath10k_warn(ar, "timed out waiting for offchannel skb %p\n",
 				    skb);
@@ -4706,7 +4706,7 @@ static int ath10k_scan_stop(struct ath10k *ar)
 	}
 
 	ret = ath10k_compl_wait(&ar->scan.completed, "scan_stop",
-	    &ar->sc_conf_mtx, 3);
+	    &ar->sc_conf_mtx, 3000);
 	if (ret == 0) {
 		ath10k_warn(ar, "failed to receive scan abortion completion: timed out\n");
 		ret = -ETIMEDOUT;
@@ -4787,7 +4787,7 @@ static int ath10k_start_scan(struct ath10k *ar,
 		return ret;
 
 	ret = ath10k_compl_wait(&ar->scan.started, "scan_start",
-	    &ar->sc_conf_mtx, 1);
+	    &ar->sc_conf_mtx, 1000);
 	if (ret == 0) {
 		ret = ath10k_scan_stop(ar);
 		if (ret)
