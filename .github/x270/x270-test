@@ -1,0 +1,47 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Test image only. Collects the x86_64 results for the open changes and copies
+# them to the EFI partition of the stick, which Windows and Linux can read.
+cd /boot/home || exit 1
+tests=/boot/home/tests
+clock() {
+	# seconds that the system time is ahead of a web server's
+	web=$(curl -sI -m 20 http://example.com | tr -d '\r' | sed -n 's/^Date: //p')
+	[ -n "$web" ] && echo "system time minus web time: $(($(date +%s) - $(date -d "$web" +%s))) s" \
+		|| echo "no answer from the web server"
+}
+echo "Dit duurt ongeveer 3 minuten."
+{
+echo "== machine"
+date
+uname -a
+sysinfo | head -12
+echo "== ACPI"
+echo "AcpiInitializeTables failed: $(cat /var/log/syslog.old /var/log/syslog 2>/dev/null | grep -ac 'AcpiInitializeTables failed')"
+cat /var/log/syslog.old /var/log/syslog 2>/dev/null | grep -aiE 'i2c_hid|i2c_elan|rmi4|synaptics' | tail -40
+find /dev/input /dev/bus/i2c
+echo "== network time, set at boot without a settings file"
+ls -l "config/settings/networktime settings"
+launch_roster log update-time
+clock
+echo "== time zone"
+$tests/timezone_test; echo "exit $?"
+clock
+echo "== random_test"
+$tests/random_test; echo "exit $?"
+echo "== /dev/urandom, new and old driver"
+$tests/urandom_speed; echo "exit $?"
+echo "== done"
+date
+} > x270-test.txt 2>&1
+cat /var/log/syslog.old /var/log/syslog > x270-syslog.txt 2>/dev/null
+[ -d /RENKU-ESP ] || mountvolume RENKU-ESP
+if [ -d /RENKU-ESP/EFI ] && cp x270-test.txt x270-syslog.txt /RENKU-ESP/; then
+	sync
+	unmount /RENKU-ESP
+	echo "Klaar. De resultaten staan op de stick, op de schijf RENKU-ESP:"
+	echo "x270-test.txt en x270-syslog.txt"
+else
+	echo "Kopieren naar RENKU-ESP lukte niet. De resultaten staan in /boot/home."
+fi
+grep -E 'PASSED|FAILED|^exit' x270-test.txt

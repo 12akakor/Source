@@ -1,0 +1,10 @@
+# Test image for the ThinkPad X270. Copy to build/jam/UserBuildConfig.
+HAIKU_IMAGE_LABEL = "RenkuOS" ;
+RENKUOS_BUILD = "x270test1" ;
+# Hide the disks inside the computer, see the comment in the file.
+SEARCH on <usb-only>packages = [ FDirName $(HAIKU_TOP) .github usb-only ] ;
+AddFilesToHaikuImage system settings : <usb-only>packages ;
+SEARCH on <x270>x270-test = [ FDirName $(HAIKU_TOP) .github x270 ] ;
+AddFilesToHaikuImage home : <x270>x270-test ;
+AddFilesToHaikuImage home tests : timezone_test random_test urandom_speed ;
+AddDriversToHaikuImage misc : urandom_old ;

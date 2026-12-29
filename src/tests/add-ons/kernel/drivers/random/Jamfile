@@ -1,3 +1,10 @@
 SubDir HAIKU_TOP src tests add-ons kernel drivers random ;
 
 SimpleTest random_test : random_test.cpp ;
+SimpleTest urandom_speed : urandom_speed.cpp ;
+
+UsePrivateHeaders drivers ;
+UsePrivateKernelHeaders ;
+SubDirHdrs $(HAIKU_TOP) src add-ons kernel bus_managers random ;
+
+KernelAddon urandom_old : urandom_old.cpp yarrow_old.cpp ;

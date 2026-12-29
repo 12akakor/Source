@@ -1,0 +1,13 @@
+# Test image: hide every disk controller except USB, so that nothing can
+# touch the disks inside the computer.
+Package haiku {
+	BlockedEntries {
+		add-ons/kernel/busses/ata
+		add-ons/kernel/busses/scsi
+		add-ons/kernel/busses/mmc
+		add-ons/kernel/drivers/disk/nvme_disk
+		add-ons/kernel/drivers/disk/mmc
+		add-ons/kernel/drivers/disk/virtual
+		add-ons/kernel/drivers/dev/disk/virtual
+	}
+}
