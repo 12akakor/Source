@@ -12,12 +12,15 @@
 	control processor (the meson_scpi module): its firmware has the table of
 	operating points for the board, and changes clock and voltage together.
 	This module only chooses a point; no voltage or PLL value comes from here.
+	The firmware can run slower than the point says: on a Beelink Mini MXIII II
+	the cycle counter measures 1416 MHz at the point of 2016 MHz, and 1248 MHz
+	at that of 1416 MHz.
 
 	The clock follows the load of the busiest CPU: above HIGH_LOAD to the
 	highest point at once, below LOW_LOAD one point down. Power saving mode
-	goes down to the lowest point, low latency mode (the default) no lower
-	than half the highest clock, so that a sudden load does not start too
-	slowly.
+	goes down to the lowest point, low latency mode (the default) to the
+	highest point that is no more than half the highest clock, so that a sudden
+	load does not start too slowly.
 
 	Both modes are limited by the temperature, with the limits of Linux
 	(meson-gx.dtsi): from WARM the limit goes one point down every
@@ -205,19 +208,13 @@ init()
 			sPoints[i].millivolts, i == bootPoint ? " (now)" : "");
 	}
 
-	// The CPUs are specified for up to 1.5 GHz (S905X datasheet, 3.1). The
-	// firmware also lists clocks that it does not run at: on a Beelink Mini
-	// MXIII II, 1536, 1752, and 2016 MHz have the voltage of 1416 MHz, and at
-	// 2016 MHz the cycle counter measures 1416 MHz.
 	sHighest = count - 1;
-	while (sHighest > 0 && megahertz(sHighest) > 1500
-		&& sPoints[sHighest - 1].millivolts == sPoints[sHighest].millivolts) {
-		sHighest--;
-	}
 	sBootPoint = bootPoint;
 	sLowLatencyFloor = 0;
-	while (sPoints[sLowLatencyFloor].hertz < sPoints[sHighest].hertz / 2)
+	while (sLowLatencyFloor < sHighest && sPoints[sLowLatencyFloor + 1].hertz
+			<= sPoints[sHighest].hertz / 2) {
 		sLowLatencyFloor++;
+	}
 
 	// above the threads that make the load: they must not keep it from
 	// slowing the CPUs down
