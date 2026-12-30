@@ -217,6 +217,8 @@ system_shutdown(bool reboot)
 		power_off_log("the drivers are done\n");
 
 	status_t status = arch_cpu_shutdown(reboot);
+	if (!reboot)
+		power_off_log("the firmware returned\n");
 	// If firmware shutdown returns (e.g. ACPI power-off unsupported), notify
 	// hooks in reverse (FIFO) order to resume devices and re-arm the hook and
 	// shutdown guards so registrar's fallback _kern_shutdown(true) succeeds.
