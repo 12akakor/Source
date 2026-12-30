@@ -26,7 +26,7 @@
 #include <vm/vm.h>
 
 #include "xhci.h"
-#if defined(__riscv)
+#ifdef __riscv
 #include "xhci_jh7110.h"
 #define XHCI_FDT_COMPATIBLE	"starfive,jh7110-usb"
 #define xhci_fdt_init		jh7110_usb_init
