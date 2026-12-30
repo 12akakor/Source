@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480" viewBox="0 0 640 480" font-size="22">
+  <defs><linearGradient id="g"><stop stop-color="#c03"/><stop offset="1" stop-color="#03c"/></linearGradient></defs>
+  <style>.big { font: bold 34px sans-serif } .mono { font-family: monospace; font-size: 18px }</style>
+  <rect width="640" height="480" fill="#fff"/>
+  <text class="big" x="320" y="50" text-anchor="middle" fill="url(#g)">Text in SVG on RenkuOS</text>
+  <text x="30" y="100">Plain, <tspan font-weight="bold">bold</tspan>, <tspan font-style="italic">italic</tspan>, and <tspan fill="#c03">red</tspan> in one line</text>
+  <text x="30" y="135" style="font-family:serif">A serif font: The quick brown fox</text>
+  <text x="30" y="170" class="mono">monospace: iiii = MMMM</text>
+  <text x="30" y="205">Accents and signs: é ü ø &#8364; &#xb5; &amp; &lt;tag&gt;</text>
+  <text x="30" y="240">Other scripts: Ελληνικά Русский 日本語 한국어</text>
+  <path d="M320 260V360" stroke="#888"/>
+  <text x="320" y="285">starts here</text>
+  <text x="320" y="315" text-anchor="middle">has its middle here</text>
+  <text x="320" y="345" text-anchor="end">ends here</text>
+  <text x="30" y="400" font-size="40" fill="#fd5" stroke="#630" stroke-width="1.5">Outline</text>
+  <text transform="translate(560 440) rotate(-30)" text-anchor="middle">rotated</text>
+  <text x="30" y="445">Line 1<tspan x="30" dy="1.1em">Line 2</tspan></text>
+</svg>
