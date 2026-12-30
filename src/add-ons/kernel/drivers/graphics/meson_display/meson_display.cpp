@@ -692,6 +692,7 @@ stop_output(const display_info& info)
 {
 	update32(info.hiu + HHI_HDMI_PHY_CNTL1,
 		HDMI_PHY_FIFO_CLOCK_ENABLE | HDMI_PHY_RESET, 0);
+	write32(info.hiu + HHI_HDMI_PHY_CNTL0, 0);
 }
 
 
@@ -1073,6 +1074,32 @@ take_over(display_info& info)
 }
 
 
+/*!	Takes the signal off the cable for a power off: the box's firmware leaves
+	the output running, and the display then shows white. The lock is kept, for
+	userland not to turn the output on again.
+*/
+static void
+prepare_power_off(bool reboot, void*)
+{
+	if (reboot)
+		return;
+	mutex_lock(&sLock);
+	stop_output(sInfo);
+}
+
+
+/*!	The machine did not switch off. Called by the thread that has the lock. */
+static void
+abort_power_off(bool reboot, void*)
+{
+	if (reboot)
+		return;
+	if (sInfo.outputOn)
+		start_output(sInfo, sInfo.currentMode.timing.pixel_clock);
+	mutex_unlock(&sLock);
+}
+
+
 static status_t
 init_display(display_info& info)
 {
@@ -1082,9 +1109,17 @@ init_display(display_info& info)
 		return status;
 
 	status = take_over(info);
-	if (status != B_OK)
+	if (status != B_OK) {
 		put_module(MESON_HDMITX_MODULE_NAME);
-	return status;
+		return status;
+	}
+
+	// never unregistered: take_over() keeps the driver loaded
+	if (register_kernel_shutdown_hook(&prepare_power_off, &abort_power_off,
+			NULL) != B_OK) {
+		ERROR("the output will stay on after a power off\n");
+	}
+	return B_OK;
 }
 
 
