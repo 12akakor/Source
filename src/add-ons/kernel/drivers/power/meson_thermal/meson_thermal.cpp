@@ -1,6 +1,7 @@
 /*
- * Copyright 2026, RenkuOS contributors.
+ * Copyright 2026, The RenkuOS authors.
  * Distributed under the terms of the MIT License.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -210,7 +211,7 @@ meson_thermal_control(void* cookie, uint32 op, void* buffer, size_t length)
 		return status;
 
 	meson_thermal_type type = { (uint32)kCriticalTemperature * 10,
-		(uint32)max_c(celsius, 0) * 10, 0 };
+		(uint32)celsius * 10, 0 };
 	if (!IS_USER_ADDRESS(buffer)
 		|| user_memcpy(buffer, &type, sizeof(type)) != B_OK) {
 		return B_BAD_ADDRESS;

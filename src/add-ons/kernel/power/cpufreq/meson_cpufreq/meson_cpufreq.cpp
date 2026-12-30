@@ -1,6 +1,7 @@
 /*
- * Copyright 2026, RenkuOS contributors.
+ * Copyright 2026, The RenkuOS authors.
  * Distributed under the terms of the MIT License.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -18,14 +19,14 @@
 	than half the highest clock, so that a sudden load does not start too
 	slowly.
 
-	There is no cpuidle module next to this one. An idle CPU waits in WFI,
-	and Amlogic's device tree has no deeper idle states either.
-
-	Both are limited by the temperature, with the limits of Linux
+	Both modes are limited by the temperature, with the limits of Linux
 	(meson-gx.dtsi): from WARM the limit goes one point down every
 	THERMAL_INTERVAL until the temperature falls, from HOT it is the lowest
 	point at once, and below COOL it goes up again. Without a temperature, the
 	CPUs run no faster than the boot loader had them.
+
+	There is no cpuidle module next to this one. An idle CPU waits in WFI,
+	and Amlogic's device tree has no deeper idle states either.
 */
 
 
@@ -204,11 +205,12 @@ init()
 			sPoints[i].millivolts, i == bootPoint ? " (now)" : "");
 	}
 
-	// The firmware also lists clocks that it does not run at: on a Beelink Mini
+	// The CPUs are specified for up to 1.5 GHz (S905X datasheet, 3.1). The
+	// firmware also lists clocks that it does not run at: on a Beelink Mini
 	// MXIII II, 1536, 1752, and 2016 MHz have the voltage of 1416 MHz, and at
 	// 2016 MHz the cycle counter measures 1416 MHz.
 	sHighest = count - 1;
-	while (sHighest > 0
+	while (sHighest > 0 && megahertz(sHighest) > 1500
 		&& sPoints[sHighest - 1].millivolts == sPoints[sHighest].millivolts) {
 		sHighest--;
 	}
