@@ -217,7 +217,7 @@ get_temperature(int32* _celsius)
 static void
 log_registers(volatile uint32* registers)
 {
-	const uint32 kOffsets[] = { 0xa0, 0x24, 0x28, 0x2c };
+	const uint32 kOffsets[] = { 0x24, 0x28, 0x2c };
 	for (size_t i = 0; i < B_COUNT_OF(kOffsets); i++) {
 		power_off_log("reading %#" B_PRIx64 "\n", kAlwaysOnBase + kOffsets[i]);
 		power_off_log("%#" B_PRIx64 ": %#" B_PRIx32 "\n",

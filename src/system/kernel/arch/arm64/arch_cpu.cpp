@@ -13,7 +13,6 @@
 #include <cpu.h>
 #include <debug.h>
 #include <elf.h>
-#include <frame_buffer_console.h>
 #include <lock.h>
 #include <smp.h>
 #include <util/AutoLock.h>
@@ -212,18 +211,9 @@ static void
 power_off()
 {
 	log_to_memory("power off: calling the firmware", PSCI_SYSTEM_OFF, 0);
-	// what the user sees tells how far this gets
-	frame_buffer_show_text("Stap 1: RenkuOS is gestopt");
-	spin(5000000);
-	frame_buffer_show_text("Stap 2: de box gaat nu uit");
-	spin(5000000);
-
 	if (gFDT != NULL && fdt_node_check_compatible(gFDT, 0, "amlogic,s905x") == 0)
 		firmware_call(MESON_POWER_OFF, 1);
 	firmware_call(PSCI_SYSTEM_OFF, 0);
-
-	frame_buffer_show_text("Stap 3: de box weigert");
-	spin(5000000);
 }
 
 
