@@ -65,7 +65,10 @@ size=$(stat -c %s /tmp/md-wide.html 2>/dev/null || echo 0)
 table 32 1500000 > /tmp/md-sparse.md
 for t in HTML TEXT; do
 	rm -f /tmp/md-sparse.out
-	translate /tmp/md-sparse.md /tmp/md-sparse.out $t >/dev/null 2>&1
+	LC_ALL=C translate /tmp/md-sparse.md /tmp/md-sparse.out $t > /tmp/md-sparse.msg 2>&1
+	sed 's/^/  /' /tmp/md-sparse.msg
+	grep -qi 'too large' /tmp/md-sparse.msg && pass "$t: the message says too large" \
+		|| bad "$t: the message says too large"
 	[ ! -s /tmp/md-sparse.out ] && pass "over 128 MiB of $t is refused" \
 		|| bad "over 128 MiB of $t is refused"
 done
