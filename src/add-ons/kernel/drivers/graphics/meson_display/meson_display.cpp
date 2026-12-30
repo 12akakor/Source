@@ -1084,7 +1084,9 @@ prepare_power_off(bool reboot, void*)
 	if (reboot)
 		return;
 	mutex_lock(&sLock);
+	power_off_log("stopping the HDMI output\n");
 	stop_output(sInfo);
+	power_off_log("the HDMI output is stopped\n");
 }
 
 

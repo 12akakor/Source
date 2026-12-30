@@ -33,7 +33,6 @@ extern "C" {
 bool		frame_buffer_console_available(void);
 status_t	frame_buffer_update(addr_t baseAddress, int32 width, int32 height,
 				int32 depth, int32 bytesPerRow);
-void		frame_buffer_show_text(const char* text);
 status_t	frame_buffer_console_init(struct kernel_args* args);
 status_t	frame_buffer_console_init_post_vm(struct kernel_args* args);
 status_t	frame_buffer_console_init_post_modules(struct kernel_args* args);
