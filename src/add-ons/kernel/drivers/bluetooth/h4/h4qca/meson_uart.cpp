@@ -372,41 +372,14 @@ meson_uart_dump_state()
 }
 
 
-static void
-set_bluetooth_power(volatile uint8* periphs, bool on)
-{
-	// the level before the direction, so that the pin does not glitch
-	uint32 output = read32(periphs, GPIOX_OUTPUT);
-	write32(periphs, GPIOX_OUTPUT, on
-		? output | GPIOX_BLUETOOTH_ENABLE : output & ~GPIOX_BLUETOOTH_ENABLE);
-	write32(periphs, GPIOX_OUTPUT_DISABLE,
-		read32(periphs, GPIOX_OUTPUT_DISABLE) & ~GPIOX_BLUETOOTH_ENABLE);
-	memory_full_barrier();
-}
-
-
 void
 meson_bluetooth_power(bool on)
 {
-	set_bluetooth_power(sPeriphs, on);
-}
-
-
-/*!	Switches the controller off before the machine, as Amlogic's firmware for the
-	P212 board lets it wake the machine while it has power. The device may never
-	have been opened, and then the pin is as the boot loader left it.
-*/
-void
-meson_bluetooth_shutdown(bool reboot, void*)
-{
-	if (reboot)
-		return;
-
-	volatile uint8* periphs;
-	area_id area = map_registers("h4qca pins", PERIPHS_BASE, PERIPHS_SIZE,
-		&periphs);
-	if (area < 0)
-		return;
-	set_bluetooth_power(periphs, false);
-	delete_area(area);
+	// the level before the direction, so that the pin does not glitch
+	uint32 output = read32(sPeriphs, GPIOX_OUTPUT);
+	write32(sPeriphs, GPIOX_OUTPUT, on
+		? output | GPIOX_BLUETOOTH_ENABLE : output & ~GPIOX_BLUETOOTH_ENABLE);
+	write32(sPeriphs, GPIOX_OUTPUT_DISABLE,
+		read32(sPeriphs, GPIOX_OUTPUT_DISABLE) & ~GPIOX_BLUETOOTH_ENABLE);
+	memory_full_barrier();
 }
