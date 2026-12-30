@@ -1042,13 +1042,6 @@ h4qca_init_driver(device_node* node, void** _cookie)
 	}
 	driver->interrupt = interrupt;
 
-	status = register_kernel_shutdown_hook(&meson_bluetooth_shutdown, NULL,
-		NULL);
-	if (status != B_OK) {
-		delete driver;
-		return status;
-	}
-
 	*_cookie = driver;
 	return B_OK;
 }
@@ -1057,7 +1050,6 @@ h4qca_init_driver(device_node* node, void** _cookie)
 static void
 h4qca_uninit_driver(void* cookie)
 {
-	unregister_kernel_shutdown_hook(&meson_bluetooth_shutdown, NULL);
 	delete (h4qca_driver*)cookie;
 }
 

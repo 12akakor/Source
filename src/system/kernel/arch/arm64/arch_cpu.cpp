@@ -10,39 +10,13 @@
 #include <arm64_isa_level.h>
 #include <boot/kernel_args.h>
 #include <commpage.h>
-#include <cpu.h>
-#include <debug.h>
 #include <elf.h>
-#include <lock.h>
-#include <smp.h>
-#include <util/AutoLock.h>
-
-extern "C" {
-#include <libfdt_env.h>
-#include <fdt.h>
-#include <libfdt.h>
-}
-
-
-// PSCI 0.2 and later (ARM DEN 0022)
-#define PSCI_SYSTEM_OFF		0x84000008
-#define PSCI_SYSTEM_RESET	0x84000009
-
-// Amlogic's own call, not documented. The Android firmware of an S905X box
-// (Beelink Mini MXIII II) makes it with argument 1 before SYSTEM_OFF.
-#define MESON_POWER_OFF		0x82000042
 
 
 extern "C" void _exception_vectors(void);
 
-extern void* gFDT;
-
 
 static uint32 sPsciConduit = 0;
-
-// the debug syslog buffer, which the next start can read
-static addr_t sSyslogStart = 0;
-static addr_t sSyslogEnd = 0;
 
 
 // CTR_EL0, read once: reading it traps to the hypervisor on some hosts.
@@ -123,12 +97,6 @@ status_t
 arch_cpu_init(kernel_args *args)
 {
 	sPsciConduit = args->arch_args.psci_conduit;
-	if (args->keep_debug_output_buffer) {
-		sSyslogEnd = (addr_t)args->debug_output.Pointer() + args->debug_size;
-		// its signature is in front of it
-		sSyslogStart = ROUNDDOWN((addr_t)args->debug_output.Pointer(),
-			B_PAGE_SIZE);
-	}
 	dprintf("arm64: CTR_EL0 %#" B_PRIx64 "\n", read_ctr_el0());
 
 	for (uint32 i = 0; i < args->num_cpus; i++) {
@@ -156,107 +124,21 @@ arch_cpu_init_post_modules(kernel_args *args)
 }
 
 
-/*!	Logs \a message and writes the syslog buffer from the caches to memory, so
-	that it is still there after a restart.
-*/
-static void
-log_to_memory(const char* message, uint32 function, uint32 result)
-{
-	// With interrupts off, the other CPUs may have been stopped while holding
-	// a lock that dprintf() needs.
-	void (*print)(const char*, ...)
-		= are_interrupts_enabled() ? &dprintf : &kprintf_unfiltered;
-	print("%s (%#" B_PRIx32 ", %#" B_PRIx32 ")\n", message, function, result);
-
-	const addr_t lineSize = 4 << ((read_ctr_el0() >> 16) & 0xf);
-	for (addr_t line = sSyslogStart; line < sSyslogEnd; line += lineSize)
-		asm volatile("dc cvac, %0" : : "r" (line) : "memory");
-	asm volatile("dsb sy" : : : "memory");
-}
-
-
-static void
-firmware_call(uint32 function, uint64 argument)
-{
-	register uint64 x0 asm("x0") = function;
-	register uint64 x1 asm("x1") = argument;
-	register uint64 x2 asm("x2") = 0;
-	register uint64 x3 asm("x3") = 0;
-
-	// the SMC Calling Convention (ARM DEN 0028) lets a call change x0 to x17
-#define FIRMWARE_CALL(instruction) \
-	asm volatile(instruction " #0" \
-		: "+r" (x0), "+r" (x1), "+r" (x2), "+r" (x3) : \
-		: "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", \
-			"x14", "x15", "x16", "x17", "memory")
-
-	switch (sPsciConduit) {
-		case 1:
-			FIRMWARE_CALL("smc");
-			break;
-		case 2:
-			FIRMWARE_CALL("hvc");
-			break;
-		default:
-			break;
-	}
-#undef FIRMWARE_CALL
-
-	log_to_memory("the firmware returned", function, x0);
-}
-
-
-/*!	Returns only if the firmware did not switch the machine off. */
-static void
-power_off()
-{
-	log_to_memory("power off: calling the firmware", PSCI_SYSTEM_OFF, 0);
-	if (gFDT != NULL && fdt_node_check_compatible(gFDT, 0, "amlogic,s905x") == 0)
-		firmware_call(MESON_POWER_OFF, 1);
-	firmware_call(PSCI_SYSTEM_OFF, 0);
-}
-
-
-struct power_off_rendezvous {
-	uint32	stopped;
-	uint32	returned;
-};
-
-
-static void
-power_off_on_boot_cpu(void* _rendezvous, int cpu)
-{
-	power_off_rendezvous* rendezvous = (power_off_rendezvous*)_rendezvous;
-
-	smp_cpu_rendezvous(&rendezvous->stopped);
-	if (cpu == 0)
-		power_off();
-
-	// the other CPUs wait here, with interrupts off, while CPU 0 is in the
-	// firmware
-	smp_cpu_rendezvous(&rendezvous->returned);
-}
-
-
 status_t
 arch_cpu_shutdown(bool reboot)
 {
-	// The firmware does not return if it did what was asked.
-	if (reboot) {
-		log_to_memory("restart: calling the firmware", PSCI_SYSTEM_RESET, 0);
-		firmware_call(PSCI_SYSTEM_RESET, 0);
-	} else if (!are_interrupts_enabled()) {
-		// The kernel debugger: it has stopped the other CPUs, and can't move to
-		// CPU 0.
-		power_off();
-	} else {
-		// Some firmware may expect SYSTEM_OFF on the boot CPU, with the others
-		// idle. The lock is there because two of these at once would wait for each
-		// other forever.
-		static mutex sLock = MUTEX_INITIALIZER("power off");
-		MutexLocker locker(sLock);
-		power_off_rendezvous rendezvous = {};
-		call_all_cpus_sync(&power_off_on_boot_cpu, &rendezvous);
+	// PSCI 0.2+: SYSTEM_RESET / SYSTEM_OFF. These don't return on success.
+	uint64 function = reboot ? 0x84000009UL : 0x84000008UL;
+	register uint64 x0 asm("x0") = function;
+	switch (sPsciConduit) {
+		case 1:
+			asm volatile("smc #0" : "+r" (x0) : : "memory");
+			break;
+		case 2:
+			asm volatile("hvc #0" : "+r" (x0) : : "memory");
+			break;
+		default:
+			break;
 	}
 	return B_ERROR;
 }
