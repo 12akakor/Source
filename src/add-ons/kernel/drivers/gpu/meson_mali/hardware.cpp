@@ -439,6 +439,37 @@ begin_job(mali_info* info, uint32 pipe, phys_addr_t directory)
 }
 
 
+/*!	Counts an event of the GP or of PP0 during a job, if one is set. */
+static void
+start_counter(mali_info* info, uint32 pipe)
+{
+	uint32 event = info->countedEvents[pipe];
+	info->counting = event != LIMA_HAIKU_NO_EVENT;
+	if (!info->counting)
+		return;
+	bool isGp = pipe == LIMA_PIPE_GP;
+	addr_t base = info->gpu + (isGp ? MALI_GP : MALI_PP(0));
+	write32(base + (isGp ? GP_COUNTER_EVENT : PP_COUNTER_EVENT), event);
+	write32(base + (isGp ? GP_SCRATCH : PP_SCRATCH), ~(uint32)0);
+	write32(base + (isGp ? GP_COUNTER_ENABLE : PP_COUNTER_ENABLE), 1);
+	info->counter = read32(base
+		+ (isGp ? GP_COUNTER_VALUE : PP_COUNTER_VALUE));
+}
+
+
+/*!	The counter itself is turned off by disarm_interrupts(). */
+static void
+read_counter(mali_info* info)
+{
+	if (!info->counting)
+		return;
+	bool isGp = info->pipe == LIMA_PIPE_GP;
+	addr_t base = info->gpu + (isGp ? MALI_GP : MALI_PP(0));
+	info->counter = read32(base
+		+ (isGp ? GP_COUNTER_VALUE : PP_COUNTER_VALUE)) - info->counter;
+}
+
+
 /*!	Expects interrupts of a job from here on; \a pending is what has to end.
 	The interrupt lock is held until the job is started, so that the handler
 	does not take processors that did not start yet for done.
@@ -477,6 +508,10 @@ disarm_interrupts(mali_info* info)
 	}
 	if (info->pipe == LIMA_PIPE_GP)
 		write32(info->gpu + MALI_GP + GP_INTERRUPT_MASK, 0);
+	if (info->counting) {
+		write32(info->gpu + (info->pipe == LIMA_PIPE_GP
+			? MALI_GP + GP_COUNTER_ENABLE : MALI_PP(0) + PP_COUNTER_ENABLE), 0);
+	}
 }
 
 
@@ -496,8 +531,10 @@ start_gp(mali_info* info, const uint32* frame)
 	InterruptsSpinLocker locker(info->interruptLock);
 	arm_interrupts(info, LIMA_PIPE_GP, start);
 	write32(gp + GP_COMMAND, GP_LOAD_HEAP);
+	start_counter(info, LIMA_PIPE_GP);
 	memory_full_barrier();
 		// what the program wrote for the job comes before the start
+	info->startTime = system_time_nsecs();
 	write32(gp + GP_COMMAND, start);
 }
 
@@ -553,8 +590,10 @@ start_pp(mali_info* info, const drm_lima_m450_pp_frame& frame)
 
 	InterruptsSpinLocker locker(info->interruptLock);
 	arm_interrupts(info, LIMA_PIPE_PP, selected);
+	start_counter(info, LIMA_PIPE_PP);
 	memory_full_barrier();
 		// what the program wrote for the job comes before the start
+	info->startTime = system_time_nsecs();
 	write32(all + PP_COMMAND, PP_START);
 }
 
@@ -716,6 +755,10 @@ handle_interrupt(void* data)
 	events |= info->pipe == LIMA_PIPE_GP ? handle_gp(info) : handle_pps(info);
 	if (events == 0)
 		return B_UNHANDLED_INTERRUPT;
+	if ((events & kEventDone) != 0) {
+		info->doneTime = system_time_nsecs();
+		read_counter(info);
+	}
 	atomic_or(&info->events, events);
 	info->eventCondition.NotifyAll();
 	return B_HANDLED_INTERRUPT;

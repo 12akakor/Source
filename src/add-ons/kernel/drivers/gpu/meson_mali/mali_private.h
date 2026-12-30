@@ -126,6 +126,13 @@ struct mali_info {
 	thread_id		jobThread;
 	ConditionVariable completedCondition;
 
+	// Measurements
+	lima_haiku_pipe_times times[2];	// by LIMA_PIPE_*
+	uint32			countedEvents[2];
+		// the job thread reads these without the lock
+	nanotime_t		idleTime;
+	nanotime_t		idleSince;	// 0 while the job thread is busy
+
 	// Shared with the interrupt handler
 	spinlock		interruptLock;
 	bool			armed;		// a job runs, so interrupts are expected
@@ -134,6 +141,10 @@ struct mali_info {
 	uint32			failure;	// interrupts of the GP or PP that failed
 	uint32			faultAddress;
 	uint32			faultStatus;
+	nanotime_t		startTime;	// of the job
+	nanotime_t		doneTime;
+	bool			counting;
+	uint32			counter;	// at the start, then what was counted
 	int32			events;
 	ConditionVariable eventCondition;
 };
