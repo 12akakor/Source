@@ -949,9 +949,12 @@ int ath10k_htc_start(struct ath10k_htc *htc)
 	msg->hdr.message_id =
 		__cpu_to_le16(ATH10K_HTC_MSG_SETUP_COMPLETE_EX_ID);
 
-	/* Debugging: don't let the chip bundle what it receives */
-	ath10k_warn(ar, "receive bundling off, the chip offers %d messages\n",
-	    htc->max_msgs_per_htc_bundle);
+	if (ar->hif.bus == ATH10K_BUS_SDIO && htc->max_msgs_per_htc_bundle > 0) {
+		msg->setup_complete_ext.flags =
+			__cpu_to_le32(ATH10K_HTC_SETUP_COMPLETE_FLAGS_RX_BNDL_EN);
+		msg->setup_complete_ext.max_msgs_per_bundled_recv =
+			htc->max_msgs_per_htc_bundle;
+	}
 
 	ath10k_dbg(ar, ATH10K_DBG_HTC, "HTC is using TX credit flow control\n");
 
