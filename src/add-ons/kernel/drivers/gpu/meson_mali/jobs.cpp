@@ -93,6 +93,7 @@ report_failure(mali_info* info, mali_job* job, status_t status)
 static status_t
 run_job(mali_info* info, mali_job* job)
 {
+	update_clock(info);
 	nanotime_t begin = system_time_nsecs();
 	status_t status = begin_job(info, job->pipe, job->file->directoryAddress);
 	if (status != B_OK)
@@ -166,8 +167,13 @@ job_thread(void* data)
 		status_t status = B_DEVICE_NOT_FOUND;
 		if (!info->broken) {
 			status = run_job(info, job);
-			if (status != B_OK)
+			if (status != B_OK) {
+				locker.Lock();
+				info->wantedClock = kDefaultClock;
+				info->clockFile = NULL;
+				locker.Unlock();
 				recover_gpu(info, job->pipe);
+			}
 		}
 
 		locker.Lock();

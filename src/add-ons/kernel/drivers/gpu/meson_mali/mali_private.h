@@ -31,6 +31,9 @@ enum {
 	kEventProgress	= 1 << 4,	// a part of the job is done
 };
 
+static const uint32 kDefaultClock = 500;
+static const uint32 kFastClock = 666;
+
 static const uint32 kPageEntries = 1024;
 	// of a page directory and of a page table
 static const uint32 kMaxChunks = 24;
@@ -127,6 +130,9 @@ struct mali_info {
 	ConditionVariable completedCondition;
 
 	// Measurements
+	uint32			clock;			// MHz
+	uint32			wantedClock;	// from the next job on
+	mali_file*		clockFile;		// that asked for it, or NULL
 	lima_haiku_pipe_times times[2];	// by LIMA_PIPE_*
 	uint32			countedEvents[2];
 		// the job thread reads these without the lock
@@ -165,6 +171,7 @@ status_t	grow_heap(mali_file* file, mali_buffer* heap);
 // hardware.cpp
 status_t	start_gpu(mali_info* info);
 void		stop_gpu(mali_info* info);
+void		update_clock(mali_info* info);
 status_t	begin_job(mali_info* info, uint32 pipe, phys_addr_t directory);
 void		start_gp(mali_info* info, const uint32* frame);
 void		continue_gp(mali_info* info, uint32 oldEnd, uint32 newEnd);
