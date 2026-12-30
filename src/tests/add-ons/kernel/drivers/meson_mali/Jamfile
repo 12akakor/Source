@@ -11,3 +11,7 @@ SimpleTest mali_probe :
 SimpleTest mali_job_test :
 	mali_job_test.cpp
 ;
+
+SimpleTest mali_times :
+	mali_times.cpp
+;

@@ -63,6 +63,8 @@ enum {
 		// the job that uses it is submitted. Does not wait for jobs. What the
 		// CPU wrote must be synced before a job writes to the buffer, or it may
 		// end up over the results.
+	LIMA_HAIKU_GET_TIMES,
+		// struct lima_haiku_get_times. For measurements only.
 };
 
 // All timeouts are absolute, in nanoseconds of system_time(). 0 only asks,
@@ -186,6 +188,29 @@ struct lima_haiku_fence_wait {
 	int64	timeout_ns;		// in
 	uint32	failed_jobs;	// out, how many jobs of this file failed so far
 	uint32	pad;			// must be zero
+};
+
+/*	Where the time of the jobs goes: totals since the driver was loaded, over
+	all programs. Failed jobs are left out.
+*/
+struct lima_haiku_pipe_times {
+	uint64	jobs;
+	uint64	prepare_ns;		// caches, address space and registers
+	uint64	running_ns;		// from the start to the last interrupt
+	uint64	wake_ns;		// from there until the job thread runs
+	uint64	finish_ns;		// the resets after the job
+	uint64	counted;		// while running, of the event that is set; PP0 only
+};
+
+#define LIMA_HAIKU_NO_EVENT		0xffffffff
+
+struct lima_haiku_get_times {
+	uint32	set_events;		// in, 1 to count these events from the next job on
+	uint32	events[2];		// in, by LIMA_PIPE_*; below 256, or NO_EVENT for none
+	uint32	pad;			// must be zero
+	uint64	now_ns;			// out, system time
+	uint64	idle_ns;		// out, no job was there
+	struct lima_haiku_pipe_times	pipes[2];	// out, by LIMA_PIPE_*
 };
 
 
