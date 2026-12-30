@@ -45,12 +45,11 @@ extern void* gFDT;
 static const phys_addr_t kDoorbellBase = 0xc883c000;
 static const phys_addr_t kMemoryBase = 0xc8013000;
 
-// Pins of bank GPIOAO, as in NetBSD's mesongxl_pinctrl.c
+// The pins of bank GPIOAO, as in NetBSD's mesongxl_pinctrl.c. A set bit makes
+// the pin an input.
 static const phys_addr_t kAlwaysOnBase = 0xc8100000;
 static const uint32 kPinDirection = 0x24 / 4;
-static const uint32 kPinPull = 0x2c / 4;
-static const uint32 kPowerKeyInput = 1 << 2;		// GPIOAO_2
-static const uint32 kPowerKeyPull = 1 << 2 | 1 << 18;	// on, and up
+static const uint32 kPowerKey = 1 << 2;		// GPIOAO_2
 
 // registers of a doorbell
 static const uint32 kSet = 0x0 / 4;
@@ -228,7 +227,8 @@ log_registers(volatile uint32* registers)
 
 /*!	Releases the power key: a low level of its pin is a pressed key, which starts
 	the machine again as soon as it is off, and the boot loader can leave the pin
-	as an output that is low.
+	as an output that is low. As an input it has a pull-up (S905X datasheet, page
+	18).
 */
 static void
 prepare_power_off(bool reboot, void*)
@@ -243,10 +243,7 @@ prepare_power_off(bool reboot, void*)
 	if (area < 0)
 		return;
 	log_registers(registers);
-	// the pull-up first, for the pin not to float
-	registers[kPinPull] |= kPowerKeyPull;
-	device_barrier();
-	registers[kPinDirection] |= kPowerKeyInput;
+	registers[kPinDirection] |= kPowerKey;
 	device_barrier();
 	snooze(10000);
 		// the pin was high by then on the Beelink Mini MXIII II
