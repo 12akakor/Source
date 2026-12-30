@@ -29,10 +29,13 @@
 #define		MALI_CLK_SELECT_SECOND		(1u << 31)
 #define		MALI_CLK_FIRST_MASK			0xfffu
 #define		MALI_CLK_FCLK_DIV4			(5u << 9)
+#define		MALI_CLK_FCLK_DIV3			(6u << 9)
 #define		MALI_CLK_ENABLE				(1u << 8)
 	// bits 6:0 are the divider - 1
 #define HHI_MPLL_CNTL6				(0xa5 * 4)
+#define		MPLL_CNTL6_DIV3_ENABLE		(1u << 28)
 #define		MPLL_CNTL6_DIV4_ENABLE		(1u << 29)
+#define HHI_GP0_PLL_CNTL			(0x10 * 4)
 
 #define RESET_BASE					0xc1104000
 #define RESET_SIZE					0x1000
@@ -84,26 +87,43 @@ map_registers(phys_addr_t base, size_t size, addr_t* _address)
 //	#pragma mark - power
 
 
-/*!	Runs the GPU from the first clock at 500 MHz, FCLK_DIV4. That is the
-	default of Beelink's Android (def_clock in its device tree), at the same
-	voltage as all other clocks.
+static void
+disable_clock(mali_info* info)
+{
+	write32(info->hiu + HHI_MALI_CLK_CNTL,
+		read32(info->hiu + HHI_MALI_CLK_CNTL) & ~MALI_CLK_ENABLE);
+}
+
+
+/*!	Runs the GPU from the first clock, at 500 MHz from FCLK_DIV4 unless a
+	measurement asked for 666 MHz from FCLK_DIV3. 500 MHz is the default of
+	Beelink's Android (def_clock in its device tree), which uses the same
+	voltage for all clocks.
+
+	shortcut: not the 750 MHz that Android gets from GP0_PLL; the datasheet has
+	the names of that PLL's settings, but not the values it needs.
 */
 static void
 enable_clock(mali_info* info)
 {
+	bool fast = info->clock == kFastClock;
+	uint32 source = fast ? MALI_CLK_FCLK_DIV3 : MALI_CLK_FCLK_DIV4;
+	uint32 enable = fast ? MPLL_CNTL6_DIV3_ENABLE : MPLL_CNTL6_DIV4_ENABLE;
 	uint32 dividers = read32(info->hiu + HHI_MPLL_CNTL6);
-	if ((dividers & MPLL_CNTL6_DIV4_ENABLE) == 0) {
-		INFO("turning FCLK_DIV4 on\n");
-		write32(info->hiu + HHI_MPLL_CNTL6, dividers | MPLL_CNTL6_DIV4_ENABLE);
+	if ((dividers & enable) == 0) {
+		INFO("turning FCLK_DIV%d on\n", fast ? 3 : 4);
+		write32(info->hiu + HHI_MPLL_CNTL6, dividers | enable);
 	}
 
 	// change the source only while the clock is off
+	disable_clock(info);
+	read32(info->hiu + HHI_MALI_CLK_CNTL);
+	spin(10);
 	uint32 clock = read32(info->hiu + HHI_MALI_CLK_CNTL)
 		& ~(MALI_CLK_SELECT_SECOND | MALI_CLK_FIRST_MASK);
 	write32(info->hiu + HHI_MALI_CLK_CNTL, clock);
-	write32(info->hiu + HHI_MALI_CLK_CNTL, clock | MALI_CLK_FCLK_DIV4);
-	write32(info->hiu + HHI_MALI_CLK_CNTL,
-		clock | MALI_CLK_FCLK_DIV4 | MALI_CLK_ENABLE);
+	write32(info->hiu + HHI_MALI_CLK_CNTL, clock | source);
+	write32(info->hiu + HHI_MALI_CLK_CNTL, clock | source | MALI_CLK_ENABLE);
 
 	// the clock must run before the first access to the GPU
 	read32(info->hiu + HHI_MALI_CLK_CNTL);
@@ -111,11 +131,22 @@ enable_clock(mali_info* info)
 }
 
 
-static void
-disable_clock(mali_info* info)
+/*!	Switches to the wanted clock. Only between jobs, by whoever may use the
+	GPU's registers then.
+*/
+void
+update_clock(mali_info* info)
 {
-	write32(info->hiu + HHI_MALI_CLK_CNTL,
-		read32(info->hiu + HHI_MALI_CLK_CNTL) & ~MALI_CLK_ENABLE);
+	if (info->clock == info->wantedClock)
+		return;
+	info->clock = info->wantedClock;
+	if (!info->powered)
+		return;
+	// what was written to the GPU has to arrive before its clock stops
+	read32(info->gpu + MALI_GP + GP_VERSION);
+	enable_clock(info);
+	INFO("clock %" B_PRIu32 " MHz, GP0_PLL is %#" B_PRIx32 "\n", info->clock,
+		read32(info->hiu + HHI_GP0_PLL_CNTL));
 }
 
 
@@ -653,6 +684,7 @@ recover_gpu(mali_info* info, uint32 pipe)
 	status_t status = stop_processors(info, pipe);
 	bool isOff = power_down(info) == B_OK;
 	if (status == B_OK && isOff) {
+		info->clock = kDefaultClock;
 		status = power_up(info);
 		if (status == B_OK)
 			status = initialize_blocks(info);
@@ -819,6 +851,7 @@ start_gpu(mali_info* info)
 	if (info->broken)
 		return B_DEVICE_NOT_FOUND;
 
+	info->clock = info->wantedClock = kDefaultClock;
 	info->gpuArea = map_registers(MALI_BASE, MALI_SIZE, &info->gpu);
 	info->hiuArea = map_registers(HIU_BASE, HIU_SIZE, &info->hiu);
 	info->resetArea = map_registers(RESET_BASE, RESET_SIZE, &info->reset);

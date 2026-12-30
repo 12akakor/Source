@@ -65,6 +65,10 @@ enum {
 		// end up over the results.
 	LIMA_HAIKU_GET_TIMES,
 		// struct lima_haiku_get_times. For measurements only.
+	LIMA_HAIKU_SET_CLOCK,
+		// struct lima_haiku_set_clock. For measurements only. The clock goes
+		// back to 500 MHz when the file that set it is closed and after any
+		// failed job. B_BUSY while another file has set it.
 };
 
 // All timeouts are absolute, in nanoseconds of system_time(). 0 only asks,
@@ -211,6 +215,11 @@ struct lima_haiku_get_times {
 	uint64	now_ns;			// out, system time
 	uint64	idle_ns;		// out, no job was there
 	struct lima_haiku_pipe_times	pipes[2];	// out, by LIMA_PIPE_*
+};
+
+struct lima_haiku_set_clock {
+	uint32	mhz;	// in, 500 or 666, 0 only asks; out, what is set
+	uint32	pad;	// must be zero
 };
 
 

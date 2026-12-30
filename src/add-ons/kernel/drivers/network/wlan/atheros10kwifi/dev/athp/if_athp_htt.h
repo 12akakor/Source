@@ -207,13 +207,6 @@ struct ath10k_htt {
 	 */
 	bool disable_tx_comp;
 
-	/* Debugging: what the last ping request went through, in us */
-	struct {
-		int seq;
-		u16 msdu_id;
-		bigtime_t queued, written, sent;
-	} ping;
-
 //	struct dma_pool *tx_pool;
 
 	/* set if host-fw communication goes haywire
@@ -320,7 +313,6 @@ void ath10k_htt_rx_free(struct ath10k_htt *htt);
 
 void ath10k_htt_htc_tx_complete(struct ath10k *ar, struct athp_buf *pbuf);
 void ath10k_htt_t2h_msg_handler(struct ath10k *ar, struct athp_buf *pbuf);
-int ath10k_htt_ping_seq(const u8 *llc, size_t len, u8 icmp_type);
 void ath10k_htt_op_ep_tx_credits(struct ath10k *ar);
 void ath10k_htt_tx_add_credits(struct ath10k_htt *htt, int credits);
 int ath10k_htt_h2t_ver_req_msg(struct ath10k_htt *htt);

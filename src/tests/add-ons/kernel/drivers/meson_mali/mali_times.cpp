@@ -12,6 +12,11 @@
 	mali_times scan			counts the events 0 to 7 for a second each; an
 							event that is the clock gives a steady number of
 							counts per microsecond, the MHz
+	mali_times clock <MHz> <program> [arguments]
+							runs the program with the GPU at 500 or 666 MHz and
+							prints the clock that was measured meanwhile; ends
+							with the exit code of the program, or 125 if it was
+							not started
 */
 
 
@@ -22,20 +27,26 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <sys/wait.h>
+
 #include <OS.h>
 
 #include <lima/lima_haiku.h>
 
 
 static const char* const kPipeNames[] = { "GP", "PP" };
+static const uint32 kClockEvents[] = { 1, 0 };
+	// found with the scan on a Beelink MiniMXIII II
 
 
 static lima_haiku_get_times
-get_times(int fd, bool setEvents = false, uint32 event = 0)
+get_times(int fd, bool setEvents = false, uint32 gpEvent = 0,
+	uint32 ppEvent = 0)
 {
 	lima_haiku_get_times request = {};
 	request.set_events = setEvents;
-	request.events[0] = request.events[1] = event;
+	request.events[LIMA_PIPE_GP] = gpEvent;
+	request.events[LIMA_PIPE_PP] = ppEvent;
 	if (ioctl(fd, LIMA_HAIKU_GET_TIMES, &request, sizeof(request)) != 0) {
 		printf("FAILED: GET_TIMES: %s\n", strerror(errno));
 		exit(1);
@@ -92,7 +103,7 @@ scan(int fd)
 {
 	printf("counts per us of running; the clock is the steady one\n");
 	for (uint32 event = 0; event < 8; event++) {
-		get_times(fd, true, event);
+		get_times(fd, true, event, event);
 		snooze(50000);
 			// a job that runs still counts the event before
 		lima_haiku_get_times times[3];
@@ -119,7 +130,65 @@ scan(int fd)
 		printf("\n");
 		fflush(stdout);
 	}
-	get_times(fd, true, LIMA_HAIKU_NO_EVENT);
+	get_times(fd, true, LIMA_HAIKU_NO_EVENT, LIMA_HAIKU_NO_EVENT);
+}
+
+
+/*!	Sets the clock, or with 0 only asks for it. */
+static uint32
+set_clock(int fd, uint32 mhz)
+{
+	lima_haiku_set_clock request = { mhz, 0 };
+	if (ioctl(fd, LIMA_HAIKU_SET_CLOCK, &request, sizeof(request)) != 0) {
+		printf("FAILED: clock of %" B_PRIu32 " MHz: %s\n", mhz,
+			strerror(errno));
+		exit(125);
+	}
+	return request.mhz;
+}
+
+
+/*!	The driver goes back to 500 MHz when this program ends, however it ends. */
+static int
+run_with_clock(int fd, uint32 mhz, char** program)
+{
+	set_clock(fd, mhz);
+	lima_haiku_get_times before = get_times(fd, true,
+		kClockEvents[LIMA_PIPE_GP], kClockEvents[LIMA_PIPE_PP]);
+
+	pid_t child = fork();
+	if (child == 0) {
+		execvp(program[0], program);
+		printf("FAILED: %s: %s\n", program[0], strerror(errno));
+		fflush(stdout);
+		_exit(125);
+	}
+	int status;
+	if (child < 0 || waitpid(child, &status, 0) != child) {
+		printf("FAILED: %s: %s\n", program[0], strerror(errno));
+		return 125;
+	}
+
+	lima_haiku_get_times after = get_times(fd, true, LIMA_HAIKU_NO_EVENT,
+		LIMA_HAIKU_NO_EVENT);
+	printf("GPU clock: asked for %" B_PRIu32 " MHz, measured", mhz);
+	for (uint32 i = 0; i < 2; i++) {
+		uint64 running = after.pipes[i].running_ns - before.pipes[i].running_ns;
+		if (running == 0)
+			printf(" %s no jobs", kPipeNames[i]);
+		else {
+			printf(" %s %.1f", kPipeNames[i],
+				(after.pipes[i].counted - before.pipes[i].counted) * 1e3
+					/ running);
+		}
+	}
+	printf("\n");
+	uint32 now = set_clock(fd, 0);
+	if (now != mhz) {
+		printf("a job failed meanwhile, so the clock went back to %" B_PRIu32
+			" MHz\n", now);
+	}
+	return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
 
 
@@ -127,17 +196,21 @@ int
 main(int argc, char** argv)
 {
 	bool scanEvents = argc == 2 && strcmp(argv[1], "scan") == 0;
+	int mhz = argc >= 4 && strcmp(argv[1], "clock") == 0 ? atoi(argv[2]) : 0;
 	int seconds = argc == 2 ? atoi(argv[1]) : 0;
-	if (!scanEvents && seconds <= 0) {
-		printf("usage: mali_times <seconds> | scan\n");
+	if (!scanEvents && mhz <= 0 && seconds <= 0) {
+		printf("usage: mali_times <seconds> | scan"
+			" | clock <MHz> <program> [arguments]\n");
 		return 1;
 	}
 
 	int fd = open(LIMA_HAIKU_DEVICE_PATH, O_RDWR | O_CLOEXEC);
 	if (fd < 0) {
 		printf("FAILED: %s: %s\n", LIMA_HAIKU_DEVICE_PATH, strerror(errno));
-		return 1;
+		return mhz > 0 ? 125 : 1;
 	}
+	if (mhz > 0)
+		return run_with_clock(fd, mhz, argv + 3);
 	if (scanEvents)
 		scan(fd);
 	else

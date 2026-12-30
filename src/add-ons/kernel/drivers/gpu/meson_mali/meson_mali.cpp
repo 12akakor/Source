@@ -330,6 +330,37 @@ get_times(mali_file* file, void* userBuffer, size_t length)
 }
 
 
+/*!	Measurements, see lima_haiku.h. */
+static status_t
+set_clock(mali_file* file, void* userBuffer, size_t length)
+{
+	lima_haiku_set_clock request;
+	status_t status = copy_in(request, userBuffer, length);
+	if (status != B_OK)
+		return status;
+	if (request.pad != 0 || (request.mhz != 0 && request.mhz != kDefaultClock
+			&& request.mhz != kFastClock)) {
+		return B_BAD_VALUE;
+	}
+
+	mali_info* info = file->info;
+	MutexLocker locker(info->lock);
+	if (request.mhz != 0) {
+		if (info->broken)
+			return B_DEVICE_NOT_FOUND;
+		if (info->clockFile != NULL && info->clockFile != file)
+			return B_BUSY;
+		info->wantedClock = request.mhz;
+		info->clockFile = request.mhz == kDefaultClock ? NULL : file;
+		if (info->runningJob == NULL)
+			update_clock(info);
+	}
+	request.mhz = info->wantedClock;
+	locker.Unlock();
+	return user_memcpy(userBuffer, &request, sizeof(request));
+}
+
+
 static status_t
 check_frame(const mali_job* job)
 {
@@ -432,6 +463,12 @@ delete_file(mali_file* file)
 {
 	mali_info* info = file->info;
 	cancel_jobs(file);
+	if (info->clockFile == file) {
+		info->clockFile = NULL;
+		info->wantedClock = kDefaultClock;
+		if (info->runningJob == NULL)
+			update_clock(info);
+	}
 	for (uint32 i = 0; i < file->handleCount; i++) {
 		if (file->handles[i] != NULL)
 			put_buffer(file, file->handles[i]);
@@ -533,6 +570,8 @@ mali_control(void* cookie, uint32 op, void* buffer, size_t length)
 			return gem_sync(file, buffer, length);
 		case LIMA_HAIKU_GET_TIMES:
 			return get_times(file, buffer, length);
+		case LIMA_HAIKU_SET_CLOCK:
+			return set_clock(file, buffer, length);
 	}
 	return B_DEV_INVALID_IOCTL;
 }
