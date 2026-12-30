@@ -422,40 +422,6 @@ frame_buffer_console_available(void)
 }
 
 
-#ifndef _BOOT_MODE
-/*!	Test cards only. Clears the screen and shows \a text in large letters. Takes
-	no lock: the caller has stopped the other CPUs.
-*/
-void
-frame_buffer_show_text(const char* text)
-{
-	if (sConsole.frame_buffer == 0 || sConsole.depth < 15)
-		return;
-
-	console_clear(0x0f);
-	const uint8* black = get_palette_entry(7);
-	const int32 pixel = sConsole.bytes_per_pixel;
-	const int32 scale = sConsole.width / (32 * smallFont.glyphWidth);
-	const int32 width = smallFont.glyphWidth * scale;
-
-	for (int32 i = 0; text[i] != '\0' && (i + 3) * width <= sConsole.width; i++) {
-		const uint8* glyph = (const uint8*)smallFont.data
-			+ (text[i] & 0x7f) * smallFont.glyphHeight;
-		for (int32 y = 0; y < smallFont.glyphHeight * scale; y++) {
-			uint8* line = (uint8*)sConsole.frame_buffer
-				+ (sConsole.height / 3 + y) * sConsole.bytes_per_row
-				+ (i + 2) * width * pixel;
-			for (int32 x = 0; x < width * pixel; x++) {
-				if ((glyph[y / scale] >> (x / pixel / scale) & 1) != 0)
-					line[x] = black[x % pixel];
-			}
-		}
-	}
-	memory_full_barrier();
-}
-#endif
-
-
 status_t
 frame_buffer_update(addr_t baseAddress, int32 width, int32 height, int32 depth,
 	int32 bytesPerRow)
