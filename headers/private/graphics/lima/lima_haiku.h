@@ -68,7 +68,9 @@ enum {
 	LIMA_HAIKU_SET_CLOCK,
 		// struct lima_haiku_set_clock. For measurements only. The clock goes
 		// back to 500 MHz when the file that set it is closed and after any
-		// failed job. B_BUSY while another file has set it.
+		// failed job. B_BUSY while another file has set it. For 744 MHz,
+		// B_NOT_ALLOWED if the firmware uses the PLL that this needs.
+		// The driver does not watch the temperature, the caller has to.
 };
 
 // All timeouts are absolute, in nanoseconds of system_time(). 0 only asks,
@@ -218,7 +220,7 @@ struct lima_haiku_get_times {
 };
 
 struct lima_haiku_set_clock {
-	uint32	mhz;	// in, 500 or 666, 0 only asks; out, what is set
+	uint32	mhz;	// in, 500, 666, 744 or 0 to ask; out, what is set
 	uint32	pad;	// must be zero
 };
 

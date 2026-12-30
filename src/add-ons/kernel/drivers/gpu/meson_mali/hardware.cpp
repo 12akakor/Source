@@ -28,6 +28,7 @@
 #define HHI_MALI_CLK_CNTL			(0x6c * 4)
 #define		MALI_CLK_SELECT_SECOND		(1u << 31)
 #define		MALI_CLK_FIRST_MASK			0xfffu
+#define		MALI_CLK_GP0_PLL			(1u << 9)
 #define		MALI_CLK_FCLK_DIV4			(5u << 9)
 #define		MALI_CLK_FCLK_DIV3			(6u << 9)
 #define		MALI_CLK_ENABLE				(1u << 8)
@@ -36,6 +37,16 @@
 #define		MPLL_CNTL6_DIV3_ENABLE		(1u << 28)
 #define		MPLL_CNTL6_DIV4_ENABLE		(1u << 29)
 #define HHI_GP0_PLL_CNTL			(0x10 * 4)
+#define		GP0_PLL_LOCK				(1u << 31)
+#define		GP0_PLL_ENABLE				(1u << 30)
+#define		GP0_PLL_RESET				(1u << 29)
+#define		GP0_PLL_744_MHZ				(1u << 16 | 1u << 9 | 62)
+	// 24 MHz * 62 / 1, then divided by 2
+#define HHI_GP0_PLL_CNTL2			(0x11 * 4)
+#define HHI_GP0_PLL_CNTL3			(0x12 * 4)
+#define HHI_GP0_PLL_CNTL4			(0x13 * 4)
+#define HHI_GP0_PLL_CNTL5			(0x14 * 4)
+#define HHI_GP0_PLL_CNTL1			(0x16 * 4)
 
 #define RESET_BASE					0xc1104000
 #define RESET_SIZE					0x1000
@@ -96,22 +107,25 @@ disable_clock(mali_info* info)
 
 
 /*!	Runs the GPU from the first clock, at 500 MHz from FCLK_DIV4 unless a
-	measurement asked for 666 MHz from FCLK_DIV3. 500 MHz is the default of
-	Beelink's Android (def_clock in its device tree), which uses the same
-	voltage for all clocks.
-
-	shortcut: not the 750 MHz that Android gets from GP0_PLL; the datasheet has
-	the names of that PLL's settings, but not the values it needs.
+	measurement asked for 666 MHz from FCLK_DIV3 or 744 MHz from GP0_PLL.
+	500 MHz is the default of Beelink's Android (def_clock in its device tree),
+	which uses the same voltage for all clocks.
 */
 static void
 enable_clock(mali_info* info)
 {
-	bool fast = info->clock == kFastClock;
-	uint32 source = fast ? MALI_CLK_FCLK_DIV3 : MALI_CLK_FCLK_DIV4;
-	uint32 enable = fast ? MPLL_CNTL6_DIV3_ENABLE : MPLL_CNTL6_DIV4_ENABLE;
+	uint32 source = MALI_CLK_FCLK_DIV4;
+	uint32 enable = MPLL_CNTL6_DIV4_ENABLE;
+	if (info->clock == kFastClock) {
+		source = MALI_CLK_FCLK_DIV3;
+		enable = MPLL_CNTL6_DIV3_ENABLE;
+	} else if (info->clock == kPLLClock) {
+		source = MALI_CLK_GP0_PLL;
+		enable = 0;
+	}
 	uint32 dividers = read32(info->hiu + HHI_MPLL_CNTL6);
-	if ((dividers & enable) == 0) {
-		INFO("turning FCLK_DIV%d on\n", fast ? 3 : 4);
+	if ((dividers & enable) != enable) {
+		INFO("turning a divider on, %#" B_PRIx32 "\n", enable);
 		write32(info->hiu + HHI_MPLL_CNTL6, dividers | enable);
 	}
 
@@ -128,6 +142,74 @@ enable_clock(mali_info* info)
 	// the clock must run before the first access to the GPU
 	read32(info->hiu + HHI_MALI_CLK_CNTL);
 	spin(10);
+}
+
+
+/*!	Off, as the GPU's clock must be or come from elsewhere. */
+static void
+stop_pll(mali_info* info)
+{
+	addr_t control = info->hiu + HHI_GP0_PLL_CNTL;
+	write32(control, GP0_PLL_RESET | GP0_PLL_ENABLE | GP0_PLL_744_MHZ);
+	write32(control, GP0_PLL_RESET | GP0_PLL_744_MHZ);
+	info->pllRunning = false;
+}
+
+
+/*!	Lets GP0_PLL give 744 MHz, before the GPU uses it. It then runs until the
+	last file is closed. If the firmware uses this PLL, it is left alone.
+
+	The fields are in the S905X datasheet (page 65 and 66), but not the values
+	of CNTL1 to CNTL5, nor the order. Those facts were looked up in Amlogic's
+	kernel for this chip, no code was used.
+*/
+status_t
+start_pll(mali_info* info)
+{
+	addr_t control = info->hiu + HHI_GP0_PLL_CNTL;
+	if (info->pllRunning)
+		return (read32(control) & GP0_PLL_LOCK) != 0 ? B_OK : B_IO_ERROR;
+
+	static const struct {
+		uint32	offset;
+		uint32	value;
+	} kSettings[] = {
+		{ HHI_GP0_PLL_CNTL1, 0xc084a000 },
+		{ HHI_GP0_PLL_CNTL2, 0xb75020be },
+		{ HHI_GP0_PLL_CNTL3, 0x0a59a288 },
+		{ HHI_GP0_PLL_CNTL4, 0xc000004d },
+		{ HHI_GP0_PLL_CNTL5, 0x00078000 }
+	};
+	uint32 before = read32(control);
+	INFO("GP0_PLL was %#" B_PRIx32 "\n", before);
+	for (uint32 i = 0; i < B_COUNT_OF(kSettings); i++) {
+		INFO("GP0_PLL CNTL%" B_PRIu32 " was %#" B_PRIx32 "\n", i + 1,
+			read32(info->hiu + kSettings[i].offset));
+	}
+	if ((before & GP0_PLL_ENABLE) != 0) {
+		ERROR("GP0_PLL is in use, no 744 MHz\n");
+		return B_NOT_ALLOWED;
+	}
+
+	write32(control, before | GP0_PLL_RESET);
+	for (uint32 i = 0; i < B_COUNT_OF(kSettings); i++)
+		write32(info->hiu + kSettings[i].offset, kSettings[i].value);
+
+	for (uint32 i = 1; i <= 100; i++) {
+		write32(control, GP0_PLL_RESET | GP0_PLL_ENABLE | GP0_PLL_744_MHZ);
+		read32(control);
+		spin(10);
+		write32(control, GP0_PLL_ENABLE | GP0_PLL_744_MHZ);
+		snooze(1000);
+		if ((read32(control) & GP0_PLL_LOCK) != 0) {
+			INFO("GP0_PLL locked, attempt %" B_PRIu32 "\n", i);
+			info->pllRunning = true;
+			return B_OK;
+		}
+	}
+	ERROR("GP0_PLL does not lock, no 744 MHz\n");
+	stop_pll(info);
+	return B_TIMED_OUT;
 }
 
 
@@ -894,6 +976,8 @@ stop_gpu(mali_info* info)
 
 	bool isOff = !info->unsafe
 		&& (!info->powered || power_down(info) == B_OK);
+	if (info->pllRunning)
+		stop_pll(info);
 	if (isOff) {
 		delete_gpu_page(info->idleDirectory);
 		delete_gpu_page(info->idleTable);

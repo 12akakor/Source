@@ -13,10 +13,12 @@
 							event that is the clock gives a steady number of
 							counts per microsecond, the MHz
 	mali_times clock <MHz> <program> [arguments]
-							runs the program with the GPU at 500 or 666 MHz and
-							prints the clock that was measured meanwhile; ends
-							with the exit code of the program, or 125 if it was
-							not started
+							runs the program with the GPU at 500, 666 or 744
+							MHz and prints the clock that was measured
+							meanwhile; ends with the exit code of the program,
+							or 125 if it was not started. Above 500 MHz it
+							watches the temperature: at 80 C, or if that can't
+							be read, the clock goes back to 500 MHz
 */
 
 
@@ -37,6 +39,10 @@
 static const char* const kPipeNames[] = { "GP", "PP" };
 static const uint32 kClockEvents[] = { 1, 0 };
 	// found with the scan on a Beelink MiniMXIII II
+
+static const char* const kThermalPath = "/dev/power/meson_thermal/0";
+static const int kHotTemperature = 80;
+	// Beelink's Android slows the GPU down from here on
 
 
 static lima_haiku_get_times
@@ -148,10 +154,39 @@ set_clock(int fd, uint32 mhz)
 }
 
 
+/*!	In degrees Celsius, or -1. */
+static int
+read_temperature()
+{
+	int fd = open(kThermalPath, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	char text[256];
+	ssize_t length = read(fd, text, sizeof(text) - 1);
+	close(fd);
+	if (length <= 0)
+		return -1;
+	text[length] = '\0';
+	const char* current = strstr(text, "Current Temperature:");
+	int celsius;
+	if (current == NULL
+		|| sscanf(current, "Current Temperature: %d", &celsius) != 1) {
+		return -1;
+	}
+	return celsius;
+}
+
+
 /*!	The driver goes back to 500 MHz when this program ends, however it ends. */
 static int
 run_with_clock(int fd, uint32 mhz, char** program)
 {
+	int first = read_temperature();
+	if (mhz > 500 && (first < 0 || first >= kHotTemperature)) {
+		printf("FAILED: no %" B_PRIu32 " MHz at %d C (-1 is unknown)\n", mhz,
+			first);
+		return 125;
+	}
 	set_clock(fd, mhz);
 	lima_haiku_get_times before = get_times(fd, true,
 		kClockEvents[LIMA_PIPE_GP], kClockEvents[LIMA_PIPE_PP]);
@@ -164,7 +199,27 @@ run_with_clock(int fd, uint32 mhz, char** program)
 		_exit(125);
 	}
 	int status;
-	if (child < 0 || waitpid(child, &status, 0) != child) {
+	int highest = first;
+	bool stopped = false;
+	pid_t ended = child;
+	for (uint32 i = 1; child > 0
+			&& (ended = waitpid(child, &status, WNOHANG)) == 0; i++) {
+		snooze(50000);
+		if (i % 20 != 0)
+			continue;
+		int celsius = read_temperature();
+		highest = max_c(highest, celsius);
+		if (mhz > 500 && !stopped
+			&& (celsius < 0 || celsius >= kHotTemperature)) {
+			printf("%d C (-1 is unknown): back to 500 MHz\n", celsius);
+			fflush(stdout);
+			lima_haiku_set_clock request = { 500, 0 };
+			ioctl(fd, LIMA_HAIKU_SET_CLOCK, &request, sizeof(request));
+				// fails only if the GPU is off for good
+			stopped = true;
+		}
+	}
+	if (ended < 0) {
 		printf("FAILED: %s: %s\n", program[0], strerror(errno));
 		return 125;
 	}
@@ -182,9 +237,9 @@ run_with_clock(int fd, uint32 mhz, char** program)
 					/ running);
 		}
 	}
-	printf("\n");
+	printf("\ntemperature: %d C before, %d C at most\n", first, highest);
 	uint32 now = set_clock(fd, 0);
-	if (now != mhz) {
+	if (now != mhz && !stopped) {
 		printf("a job failed meanwhile, so the clock went back to %" B_PRIu32
 			" MHz\n", now);
 	}

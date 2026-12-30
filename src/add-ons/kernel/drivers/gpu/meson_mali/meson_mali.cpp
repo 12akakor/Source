@@ -339,7 +339,7 @@ set_clock(mali_file* file, void* userBuffer, size_t length)
 	if (status != B_OK)
 		return status;
 	if (request.pad != 0 || (request.mhz != 0 && request.mhz != kDefaultClock
-			&& request.mhz != kFastClock)) {
+			&& request.mhz != kFastClock && request.mhz != kPLLClock)) {
 		return B_BAD_VALUE;
 	}
 
@@ -350,6 +350,11 @@ set_clock(mali_file* file, void* userBuffer, size_t length)
 			return B_DEVICE_NOT_FOUND;
 		if (info->clockFile != NULL && info->clockFile != file)
 			return B_BUSY;
+		if (request.mhz == kPLLClock) {
+			status = start_pll(info);
+			if (status != B_OK)
+				return status;
+		}
 		info->wantedClock = request.mhz;
 		info->clockFile = request.mhz == kDefaultClock ? NULL : file;
 		if (info->runningJob == NULL)
