@@ -63,9 +63,6 @@ static const uint32 kMaliInterrupts[] = {
 #define GP_VERTEX_LIST_START		0x00	// first of six registers
 #define GP_HEAP_START				0x10
 #define GP_HEAP_END					0x14
-#define GP_COUNTER_ENABLE			0x3c
-#define GP_COUNTER_EVENT			0x44
-#define GP_COUNTER_VALUE			0x4c
 #define GP_COMMAND					0x20
 #define		GP_START_VERTEX_LIST		(1u << 0)
 #define		GP_START_TILING_LIST		(1u << 1)
@@ -83,7 +80,7 @@ static const uint32 kMaliInterrupts[] = {
 #define		GP_RESET_DONE				(1u << 19)
 #define		GP_ALL_INTERRUPTS			0x00787fffu
 #define		GP_USED_INTERRUPTS			0x00706e47u	// the lists and all errors
-#define GP_SCRATCH					0x54	// also the limit of the counter
+#define GP_SCRATCH					0x54
 #define GP_STATUS					0x68
 #define		GP_VERTEX_ACTIVE			(1u << 1)
 #define		GP_BUS_STOPPED				(1u << 2)
@@ -113,10 +110,7 @@ static const uint32 kMaliInterrupts[] = {
 #define		PP_RESET_DONE				(1u << 12)
 #define		PP_ALL_INTERRUPTS			0x1fffu
 #define		PP_USED_INTERRUPTS			0x0f19u	// the frame and all errors
-#define PP_COUNTER_ENABLE			0x1080
-#define PP_COUNTER_EVENT			0x1084
-#define PP_SCRATCH					0x1088	// also the limit of the counter
-#define PP_COUNTER_VALUE			0x108c
+#define PP_SCRATCH					0x1088
 
 
 // MMU, one per processor

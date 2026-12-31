@@ -298,74 +298,6 @@ fence_wait(mali_file* file, void* userBuffer, size_t length)
 }
 
 
-/*!	Measurements, see lima_haiku.h. */
-static status_t
-get_times(mali_file* file, void* userBuffer, size_t length)
-{
-	lima_haiku_get_times request;
-	status_t status = copy_in(request, userBuffer, length);
-	if (status != B_OK)
-		return status;
-	if (request.set_events > 1 || request.pad != 0)
-		return B_BAD_VALUE;
-	for (uint32 i = 0; request.set_events != 0 && i < 2; i++) {
-		if (request.events[i] > 255
-			&& request.events[i] != LIMA_HAIKU_NO_EVENT) {
-			return B_BAD_VALUE;
-		}
-	}
-
-	mali_info* info = file->info;
-	MutexLocker locker(info->lock);
-	if (request.set_events != 0)
-		memcpy(info->countedEvents, request.events, sizeof(request.events));
-	memcpy(request.events, info->countedEvents, sizeof(request.events));
-	memcpy(request.pipes, info->times, sizeof(request.pipes));
-	request.now_ns = system_time_nsecs();
-	request.idle_ns = info->idleTime;
-	if (info->idleSince != 0)
-		request.idle_ns += request.now_ns - info->idleSince;
-	locker.Unlock();
-	return user_memcpy(userBuffer, &request, sizeof(request));
-}
-
-
-/*!	Measurements, see lima_haiku.h. */
-static status_t
-set_clock(mali_file* file, void* userBuffer, size_t length)
-{
-	lima_haiku_set_clock request;
-	status_t status = copy_in(request, userBuffer, length);
-	if (status != B_OK)
-		return status;
-	if (request.pad != 0 || (request.mhz != 0 && request.mhz != kDefaultClock
-			&& request.mhz != kFastClock && request.mhz != kPLLClock)) {
-		return B_BAD_VALUE;
-	}
-
-	mali_info* info = file->info;
-	MutexLocker locker(info->lock);
-	if (request.mhz != 0) {
-		if (info->broken)
-			return B_DEVICE_NOT_FOUND;
-		if (info->clockFile != NULL && info->clockFile != file)
-			return B_BUSY;
-		if (request.mhz == kPLLClock) {
-			status = start_pll(info);
-			if (status != B_OK)
-				return status;
-		}
-		info->wantedClock = request.mhz;
-		info->clockFile = request.mhz == kDefaultClock ? NULL : file;
-		if (info->runningJob == NULL)
-			update_clock(info);
-	}
-	request.mhz = info->wantedClock;
-	locker.Unlock();
-	return user_memcpy(userBuffer, &request, sizeof(request));
-}
-
-
 static status_t
 check_frame(const mali_job* job)
 {
@@ -468,12 +400,6 @@ delete_file(mali_file* file)
 {
 	mali_info* info = file->info;
 	cancel_jobs(file);
-	if (info->clockFile == file) {
-		info->clockFile = NULL;
-		info->wantedClock = kDefaultClock;
-		if (info->runningJob == NULL)
-			update_clock(info);
-	}
 	for (uint32 i = 0; i < file->handleCount; i++) {
 		if (file->handles[i] != NULL)
 			put_buffer(file, file->handles[i]);
@@ -573,10 +499,6 @@ mali_control(void* cookie, uint32 op, void* buffer, size_t length)
 			return fence_wait(file, buffer, length);
 		case LIMA_HAIKU_GEM_SYNC:
 			return gem_sync(file, buffer, length);
-		case LIMA_HAIKU_GET_TIMES:
-			return get_times(file, buffer, length);
-		case LIMA_HAIKU_SET_CLOCK:
-			return set_clock(file, buffer, length);
 	}
 	return B_DEV_INVALID_IOCTL;
 }
@@ -627,8 +549,6 @@ mali_init_driver(device_node* node, void** _driverCookie)
 	B_INITIALIZE_SPINLOCK(&info->interruptLock);
 	info->completedCondition.Init(info, "mali job done");
 	info->eventCondition.Init(info, "mali interrupt");
-	info->countedEvents[0] = info->countedEvents[1] = LIMA_HAIKU_NO_EVENT;
-	info->idleSince = system_time_nsecs();
 
 	// shortcut: one limit for all programs together, add one per team once
 	// programs get in each other's way

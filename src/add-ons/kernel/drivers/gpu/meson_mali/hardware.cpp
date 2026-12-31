@@ -28,25 +28,11 @@
 #define HHI_MALI_CLK_CNTL			(0x6c * 4)
 #define		MALI_CLK_SELECT_SECOND		(1u << 31)
 #define		MALI_CLK_FIRST_MASK			0xfffu
-#define		MALI_CLK_GP0_PLL			(1u << 9)
 #define		MALI_CLK_FCLK_DIV4			(5u << 9)
-#define		MALI_CLK_FCLK_DIV3			(6u << 9)
 #define		MALI_CLK_ENABLE				(1u << 8)
 	// bits 6:0 are the divider - 1
 #define HHI_MPLL_CNTL6				(0xa5 * 4)
-#define		MPLL_CNTL6_DIV3_ENABLE		(1u << 28)
 #define		MPLL_CNTL6_DIV4_ENABLE		(1u << 29)
-#define HHI_GP0_PLL_CNTL			(0x10 * 4)
-#define		GP0_PLL_LOCK				(1u << 31)
-#define		GP0_PLL_ENABLE				(1u << 30)
-#define		GP0_PLL_RESET				(1u << 29)
-#define		GP0_PLL_744_MHZ				(1u << 16 | 1u << 9 | 62)
-	// 24 MHz * 62 / 1, then divided by 2
-#define HHI_GP0_PLL_CNTL2			(0x11 * 4)
-#define HHI_GP0_PLL_CNTL3			(0x12 * 4)
-#define HHI_GP0_PLL_CNTL4			(0x13 * 4)
-#define HHI_GP0_PLL_CNTL5			(0x14 * 4)
-#define HHI_GP0_PLL_CNTL1			(0x16 * 4)
 
 #define RESET_BASE					0xc1104000
 #define RESET_SIZE					0x1000
@@ -98,46 +84,26 @@ map_registers(phys_addr_t base, size_t size, addr_t* _address)
 //	#pragma mark - power
 
 
-static void
-disable_clock(mali_info* info)
-{
-	write32(info->hiu + HHI_MALI_CLK_CNTL,
-		read32(info->hiu + HHI_MALI_CLK_CNTL) & ~MALI_CLK_ENABLE);
-}
-
-
-/*!	Runs the GPU from the first clock, at 500 MHz from FCLK_DIV4 unless a
-	measurement asked for 666 MHz from FCLK_DIV3 or 744 MHz from GP0_PLL.
-	500 MHz is the default of Beelink's Android (def_clock in its device tree),
-	which uses the same voltage for all clocks.
+/*!	Runs the GPU from the first clock at 500 MHz, FCLK_DIV4. That is the
+	default of Beelink's Android (def_clock in its device tree), at the same
+	voltage as all other clocks.
 */
 static void
 enable_clock(mali_info* info)
 {
-	uint32 source = MALI_CLK_FCLK_DIV4;
-	uint32 enable = MPLL_CNTL6_DIV4_ENABLE;
-	if (info->clock == kFastClock) {
-		source = MALI_CLK_FCLK_DIV3;
-		enable = MPLL_CNTL6_DIV3_ENABLE;
-	} else if (info->clock == kPLLClock) {
-		source = MALI_CLK_GP0_PLL;
-		enable = 0;
-	}
 	uint32 dividers = read32(info->hiu + HHI_MPLL_CNTL6);
-	if ((dividers & enable) != enable) {
-		INFO("turning a divider on, %#" B_PRIx32 "\n", enable);
-		write32(info->hiu + HHI_MPLL_CNTL6, dividers | enable);
+	if ((dividers & MPLL_CNTL6_DIV4_ENABLE) == 0) {
+		INFO("turning FCLK_DIV4 on\n");
+		write32(info->hiu + HHI_MPLL_CNTL6, dividers | MPLL_CNTL6_DIV4_ENABLE);
 	}
 
 	// change the source only while the clock is off
-	disable_clock(info);
-	read32(info->hiu + HHI_MALI_CLK_CNTL);
-	spin(10);
 	uint32 clock = read32(info->hiu + HHI_MALI_CLK_CNTL)
 		& ~(MALI_CLK_SELECT_SECOND | MALI_CLK_FIRST_MASK);
 	write32(info->hiu + HHI_MALI_CLK_CNTL, clock);
-	write32(info->hiu + HHI_MALI_CLK_CNTL, clock | source);
-	write32(info->hiu + HHI_MALI_CLK_CNTL, clock | source | MALI_CLK_ENABLE);
+	write32(info->hiu + HHI_MALI_CLK_CNTL, clock | MALI_CLK_FCLK_DIV4);
+	write32(info->hiu + HHI_MALI_CLK_CNTL,
+		clock | MALI_CLK_FCLK_DIV4 | MALI_CLK_ENABLE);
 
 	// the clock must run before the first access to the GPU
 	read32(info->hiu + HHI_MALI_CLK_CNTL);
@@ -145,90 +111,11 @@ enable_clock(mali_info* info)
 }
 
 
-/*!	Off, as the GPU's clock must be or come from elsewhere. */
 static void
-stop_pll(mali_info* info)
+disable_clock(mali_info* info)
 {
-	addr_t control = info->hiu + HHI_GP0_PLL_CNTL;
-	write32(control, GP0_PLL_RESET | GP0_PLL_ENABLE | GP0_PLL_744_MHZ);
-	write32(control, GP0_PLL_RESET | GP0_PLL_744_MHZ);
-	info->pllRunning = false;
-}
-
-
-/*!	Lets GP0_PLL give 744 MHz, before the GPU uses it. It then runs until the
-	last file is closed. If the firmware uses this PLL, it is left alone.
-
-	The fields are in the S905X datasheet (page 65 and 66), but not the values
-	of CNTL1 to CNTL5, nor the order. Those facts were looked up in Amlogic's
-	kernel for this chip, no code was used.
-*/
-status_t
-start_pll(mali_info* info)
-{
-	addr_t control = info->hiu + HHI_GP0_PLL_CNTL;
-	if (info->pllRunning)
-		return (read32(control) & GP0_PLL_LOCK) != 0 ? B_OK : B_IO_ERROR;
-
-	static const struct {
-		uint32	offset;
-		uint32	value;
-	} kSettings[] = {
-		{ HHI_GP0_PLL_CNTL1, 0xc084a000 },
-		{ HHI_GP0_PLL_CNTL2, 0xb75020be },
-		{ HHI_GP0_PLL_CNTL3, 0x0a59a288 },
-		{ HHI_GP0_PLL_CNTL4, 0xc000004d },
-		{ HHI_GP0_PLL_CNTL5, 0x00078000 }
-	};
-	uint32 before = read32(control);
-	INFO("GP0_PLL was %#" B_PRIx32 "\n", before);
-	for (uint32 i = 0; i < B_COUNT_OF(kSettings); i++) {
-		INFO("GP0_PLL CNTL%" B_PRIu32 " was %#" B_PRIx32 "\n", i + 1,
-			read32(info->hiu + kSettings[i].offset));
-	}
-	if ((before & GP0_PLL_ENABLE) != 0) {
-		ERROR("GP0_PLL is in use, no 744 MHz\n");
-		return B_NOT_ALLOWED;
-	}
-
-	write32(control, before | GP0_PLL_RESET);
-	for (uint32 i = 0; i < B_COUNT_OF(kSettings); i++)
-		write32(info->hiu + kSettings[i].offset, kSettings[i].value);
-
-	for (uint32 i = 1; i <= 100; i++) {
-		write32(control, GP0_PLL_RESET | GP0_PLL_ENABLE | GP0_PLL_744_MHZ);
-		read32(control);
-		spin(10);
-		write32(control, GP0_PLL_ENABLE | GP0_PLL_744_MHZ);
-		snooze(1000);
-		if ((read32(control) & GP0_PLL_LOCK) != 0) {
-			INFO("GP0_PLL locked, attempt %" B_PRIu32 "\n", i);
-			info->pllRunning = true;
-			return B_OK;
-		}
-	}
-	ERROR("GP0_PLL does not lock, no 744 MHz\n");
-	stop_pll(info);
-	return B_TIMED_OUT;
-}
-
-
-/*!	Switches to the wanted clock. Only between jobs, by whoever may use the
-	GPU's registers then.
-*/
-void
-update_clock(mali_info* info)
-{
-	if (info->clock == info->wantedClock)
-		return;
-	info->clock = info->wantedClock;
-	if (!info->powered)
-		return;
-	// what was written to the GPU has to arrive before its clock stops
-	read32(info->gpu + MALI_GP + GP_VERSION);
-	enable_clock(info);
-	INFO("clock %" B_PRIu32 " MHz, GP0_PLL is %#" B_PRIx32 "\n", info->clock,
-		read32(info->hiu + HHI_GP0_PLL_CNTL));
+	write32(info->hiu + HHI_MALI_CLK_CNTL,
+		read32(info->hiu + HHI_MALI_CLK_CNTL) & ~MALI_CLK_ENABLE);
 }
 
 
@@ -552,37 +439,6 @@ begin_job(mali_info* info, uint32 pipe, phys_addr_t directory)
 }
 
 
-/*!	Counts an event of the GP or of PP0 during a job, if one is set. */
-static void
-start_counter(mali_info* info, uint32 pipe)
-{
-	uint32 event = info->countedEvents[pipe];
-	info->counting = event != LIMA_HAIKU_NO_EVENT;
-	if (!info->counting)
-		return;
-	bool isGp = pipe == LIMA_PIPE_GP;
-	addr_t base = info->gpu + (isGp ? MALI_GP : MALI_PP(0));
-	write32(base + (isGp ? GP_COUNTER_EVENT : PP_COUNTER_EVENT), event);
-	write32(base + (isGp ? GP_SCRATCH : PP_SCRATCH), ~(uint32)0);
-	write32(base + (isGp ? GP_COUNTER_ENABLE : PP_COUNTER_ENABLE), 1);
-	info->counter = read32(base
-		+ (isGp ? GP_COUNTER_VALUE : PP_COUNTER_VALUE));
-}
-
-
-/*!	The counter itself is turned off by disarm_interrupts(). */
-static void
-read_counter(mali_info* info)
-{
-	if (!info->counting)
-		return;
-	bool isGp = info->pipe == LIMA_PIPE_GP;
-	addr_t base = info->gpu + (isGp ? MALI_GP : MALI_PP(0));
-	info->counter = read32(base
-		+ (isGp ? GP_COUNTER_VALUE : PP_COUNTER_VALUE)) - info->counter;
-}
-
-
 /*!	Expects interrupts of a job from here on; \a pending is what has to end.
 	The interrupt lock is held until the job is started, so that the handler
 	does not take processors that did not start yet for done.
@@ -621,10 +477,6 @@ disarm_interrupts(mali_info* info)
 	}
 	if (info->pipe == LIMA_PIPE_GP)
 		write32(info->gpu + MALI_GP + GP_INTERRUPT_MASK, 0);
-	if (info->counting) {
-		write32(info->gpu + (info->pipe == LIMA_PIPE_GP
-			? MALI_GP + GP_COUNTER_ENABLE : MALI_PP(0) + PP_COUNTER_ENABLE), 0);
-	}
 }
 
 
@@ -644,10 +496,8 @@ start_gp(mali_info* info, const uint32* frame)
 	InterruptsSpinLocker locker(info->interruptLock);
 	arm_interrupts(info, LIMA_PIPE_GP, start);
 	write32(gp + GP_COMMAND, GP_LOAD_HEAP);
-	start_counter(info, LIMA_PIPE_GP);
 	memory_full_barrier();
 		// what the program wrote for the job comes before the start
-	info->startTime = system_time_nsecs();
 	write32(gp + GP_COMMAND, start);
 }
 
@@ -703,10 +553,8 @@ start_pp(mali_info* info, const drm_lima_m450_pp_frame& frame)
 
 	InterruptsSpinLocker locker(info->interruptLock);
 	arm_interrupts(info, LIMA_PIPE_PP, selected);
-	start_counter(info, LIMA_PIPE_PP);
 	memory_full_barrier();
 		// what the program wrote for the job comes before the start
-	info->startTime = system_time_nsecs();
 	write32(all + PP_COMMAND, PP_START);
 }
 
@@ -766,7 +614,6 @@ recover_gpu(mali_info* info, uint32 pipe)
 	status_t status = stop_processors(info, pipe);
 	bool isOff = power_down(info) == B_OK;
 	if (status == B_OK && isOff) {
-		info->clock = kDefaultClock;
 		status = power_up(info);
 		if (status == B_OK)
 			status = initialize_blocks(info);
@@ -869,10 +716,6 @@ handle_interrupt(void* data)
 	events |= info->pipe == LIMA_PIPE_GP ? handle_gp(info) : handle_pps(info);
 	if (events == 0)
 		return B_UNHANDLED_INTERRUPT;
-	if ((events & kEventDone) != 0) {
-		info->doneTime = system_time_nsecs();
-		read_counter(info);
-	}
 	atomic_or(&info->events, events);
 	info->eventCondition.NotifyAll();
 	return B_HANDLED_INTERRUPT;
@@ -933,7 +776,6 @@ start_gpu(mali_info* info)
 	if (info->broken)
 		return B_DEVICE_NOT_FOUND;
 
-	info->clock = info->wantedClock = kDefaultClock;
 	info->gpuArea = map_registers(MALI_BASE, MALI_SIZE, &info->gpu);
 	info->hiuArea = map_registers(HIU_BASE, HIU_SIZE, &info->hiu);
 	info->resetArea = map_registers(RESET_BASE, RESET_SIZE, &info->reset);
@@ -976,8 +818,6 @@ stop_gpu(mali_info* info)
 
 	bool isOff = !info->unsafe
 		&& (!info->powered || power_down(info) == B_OK);
-	if (info->pllRunning)
-		stop_pll(info);
 	if (isOff) {
 		delete_gpu_page(info->idleDirectory);
 		delete_gpu_page(info->idleTable);

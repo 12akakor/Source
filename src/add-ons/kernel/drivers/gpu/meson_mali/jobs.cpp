@@ -93,8 +93,6 @@ report_failure(mali_info* info, mali_job* job, status_t status)
 static status_t
 run_job(mali_info* info, mali_job* job)
 {
-	update_clock(info);
-	nanotime_t begin = system_time_nsecs();
 	status_t status = begin_job(info, job->pipe, job->file->directoryAddress);
 	if (status != B_OK)
 		return status;
@@ -122,23 +120,8 @@ run_job(mali_info* info, mali_job* job)
 			status = give_more_heap(info, job, heap);
 	} while (status == B_OK && (events & kEventDone) == 0);
 
-	nanotime_t awake = system_time_nsecs();
 	disarm_interrupts(info);
-	if (status == B_OK)
-		status = end_job(info, job->pipe);
-	if (status != B_OK)
-		return status;
-
-	MutexLocker locker(info->lock);
-	lima_haiku_pipe_times& times = info->times[job->pipe];
-	times.jobs++;
-	times.prepare_ns += info->startTime - begin;
-	times.running_ns += info->doneTime - info->startTime;
-	times.wake_ns += awake - info->doneTime;
-	times.finish_ns += system_time_nsecs() - awake;
-	if (info->counting)
-		times.counted += info->counter;
-	return B_OK;
+	return status == B_OK ? end_job(info, job->pipe) : status;
 }
 
 
@@ -152,10 +135,6 @@ job_thread(void* data)
 		mali_job* job = info->firstJob;
 		if (job == NULL)
 			continue;
-		if (info->idleSince != 0) {
-			info->idleTime += system_time_nsecs() - info->idleSince;
-			info->idleSince = 0;
-		}
 		info->firstJob = job->next;
 		if (info->firstJob == NULL)
 			info->lastJob = NULL;
@@ -167,13 +146,8 @@ job_thread(void* data)
 		status_t status = B_DEVICE_NOT_FOUND;
 		if (!info->broken) {
 			status = run_job(info, job);
-			if (status != B_OK) {
-				locker.Lock();
-				info->wantedClock = kDefaultClock;
-				info->clockFile = NULL;
-				locker.Unlock();
+			if (status != B_OK)
 				recover_gpu(info, job->pipe);
-			}
 		}
 
 		locker.Lock();
@@ -188,8 +162,6 @@ job_thread(void* data)
 		info->completed = job->number;
 		info->completedCondition.NotifyAll();
 			// from here on, without the lock, the file may be gone
-		if (info->firstJob == NULL)
-			info->idleSince = system_time_nsecs();
 		locker.Unlock();
 		free(job);
 	}
