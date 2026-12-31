@@ -12,6 +12,7 @@
 #include <condition_variable.h>
 #include <device_manager.h>
 #include <lock.h>
+#include <meson_scpi.h>
 
 #include <lima/lima_haiku.h>
 
@@ -30,10 +31,6 @@ enum {
 	kEventFault		= 1 << 3,
 	kEventProgress	= 1 << 4,	// a part of the job is done
 };
-
-static const uint32 kDefaultClock = 500;
-static const uint32 kFastClock = 666;
-static const uint32 kPLLClock = 744;
 
 static const uint32 kPageEntries = 1024;
 	// of a page directory and of a page table
@@ -103,6 +100,11 @@ struct mali_info {
 	uint32			gpVersion;
 	uint32			ppVersion;
 	bool			powered;
+	bool			fast;
+		// The clock is 666, not 500 MHz. Only the job thread changes this and
+		// the next two.
+	bigtime_t		nextReading;	// of the temperature
+	meson_scpi_module_info* scpi;	// or NULL
 	bool			broken;
 		// a reset failed: the GPU is off and stays off until the next boot
 	bool			unsafe;
@@ -130,17 +132,6 @@ struct mali_info {
 	thread_id		jobThread;
 	ConditionVariable completedCondition;
 
-	// Measurements
-	uint32			clock;			// MHz
-	uint32			wantedClock;	// from the next job on
-	mali_file*		clockFile;		// that asked for it, or NULL
-	bool			pllRunning;		// GP0_PLL, started by this driver
-	lima_haiku_pipe_times times[2];	// by LIMA_PIPE_*
-	uint32			countedEvents[2];
-		// the job thread reads these without the lock
-	nanotime_t		idleTime;
-	nanotime_t		idleSince;	// 0 while the job thread is busy
-
 	// Shared with the interrupt handler
 	spinlock		interruptLock;
 	bool			armed;		// a job runs, so interrupts are expected
@@ -149,10 +140,6 @@ struct mali_info {
 	uint32			failure;	// interrupts of the GP or PP that failed
 	uint32			faultAddress;
 	uint32			faultStatus;
-	nanotime_t		startTime;	// of the job
-	nanotime_t		doneTime;
-	bool			counting;
-	uint32			counter;	// at the start, then what was counted
 	int32			events;
 	ConditionVariable eventCondition;
 };
@@ -173,7 +160,6 @@ status_t	grow_heap(mali_file* file, mali_buffer* heap);
 // hardware.cpp
 status_t	start_gpu(mali_info* info);
 void		stop_gpu(mali_info* info);
-status_t	start_pll(mali_info* info);
 void		update_clock(mali_info* info);
 status_t	begin_job(mali_info* info, uint32 pipe, phys_addr_t directory);
 void		start_gp(mali_info* info, const uint32* frame);
