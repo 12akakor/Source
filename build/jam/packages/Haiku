@@ -121,6 +121,7 @@ AddFilesToPackage add-ons kernel generic :
 	dpc
 	dw_axi_dma@riscv64
 	jh7110_clock_reset@riscv64
+	meson_scpi@arm64
 	mpu401
 	scsi_periph
 	smbios@x86,x86_64
@@ -170,11 +171,14 @@ AddNewDriversToPackage disk scsi :
 	;
 AddNewDriversToPackage disk virtual :
 	ram_disk
-	virtio_block@x86_64,arm,arm64,riscv64
+	virtio_block@x86,x86_64,arm,arm64,riscv64
 	;
 AddNewDriversToPackage gpio :
 	baytrail_gpio@x86,x86_64
 	mars_status_led@riscv64
+	;
+AddNewDriversToPackage misc :
+	gpio_leds@arm
 	;
 AddNewDriversToPackage graphics :
 	hyperv_video@x86,x86_64,arm64
@@ -204,11 +208,15 @@ AddNewDriversToPackage input :
 	soc_buttons@x86,x86_64
 	virtio_input
 	;
+AddNewDriversToPackage spi :
+	pch_spi@x86,x86_64
+	;
 AddNewDriversToPackage display :
 #	display_adapter@x86
 	;
 AddNewDriversToPackage audio hmulti :
 	amd_acp@x86,x86_64
+	tegra_audio@arm
 	intel_lpe@x86,x86_64
 #	virtio_sound
 	jh7110_i2stx@riscv64
@@ -256,13 +264,18 @@ AddDriversToPackage input :
 	wacom
 	;
 AddDriversToPackage power :
+	bcm2711_thermal@arm64
 	intel_cpu_thermal@x86,x86_64
 	intel_energy@x86,x86_64
+	meson_thermal@arm64
 	;
 AddDriversToPackage misc :
 	<driver>poke
 	<driver>mem
 	nvmm@x86_64
+	;
+AddDriversToPackage sensor :
+	adt7461@arm
 	;
 AddDriversToPackage net
 	: $(SYSTEM_ADD_ONS_DRIVERS_NET) ;
@@ -442,7 +455,7 @@ AddBootModuleSymlinksToPackage
 	<usb>uhci
 	<usb>xhci
 	virtio
-	virtio_block@x86_64,arm,arm64,riscv64
+	virtio_block@x86,x86_64,arm,arm64,riscv64
 	virtio_mmio@arm,arm64,riscv64
 	virtio_pci
 	virtio_scsi

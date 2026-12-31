@@ -25,9 +25,12 @@
 #include <string.h>
 #include <strings.h>
 #include <syslog.h>
+#include <time.h>
 
 #include <vector>
 
+#include <AutoDeleter.h>
+#include <AppearanceTheme.h>
 #include <Debug.h>
 #include <debugger.h>
 #include <DirectWindow.h>
@@ -525,6 +528,10 @@ Desktop::Init()
 		return fSharedReadOnlyArea;
 
 	fSettings.SetTo(new DesktopSettingsPrivate(fServerReadOnlyMemory));
+	appearance_mode initialMode = B_APPEARANCE_LIGHT;
+	fSettings->GetAppearanceSettings(&initialMode, NULL, NULL);
+	if (initialMode == B_APPEARANCE_AUTO)
+		_ApplyInitialAutoAppearance();
 
 	for (int32 i = 0; i < kMaxWorkspaces; i++) {
 		_Windows(i).SetIndex(i);
@@ -628,6 +635,9 @@ Desktop::Init()
 		fSettings->SetUIColor(B_SCROLL_BAR_THUMB_COLOR, newControlBackground);
 	}
 #endif
+
+	if (fWorkspaces[0].UIScale() > 0.0f)
+		fSettings->ApplyUIScale(fWorkspaces[0].UIScale());
 
 	fCursorManager.InitializeCursors(gUIScale);
 
@@ -1273,6 +1283,14 @@ Desktop::SetWorkspace(int32 index, bool moveFocusWindow)
 	_SetWorkspace(index, moveFocusWindow);
 	UnlockAllWindows();
 
+	if (fWindowLock.IsWriteLocked()) {
+		// ActivateWindow() holds it: the windows told of a new scale can't
+		// read their ports until it's released.
+		BPrivate::LinkSender link(MessagePort());
+		link.StartMessage(AS_UPDATE_UI_SCALE);
+		link.Flush();
+	} else
+		_UpdateUIScale();
 	_SendFakeMouseMoved();
 }
 
@@ -1302,8 +1320,10 @@ Desktop::SetWorkspacesLayout(int32 newColumns, int32 newRows)
 
 	UnlockAllWindows();
 
-	if (workspaceChanged)
+	if (workspaceChanged) {
+		_UpdateUIScale();
 		_SendFakeMouseMoved();
+	}
 
 	return B_OK;
 }
@@ -1345,6 +1365,52 @@ Desktop::StoreWorkspaceConfiguration(int32 index)
 
 	fSettings->SetWorkspacesMessage(index, settings);
 	fSettings->Save(kWorkspacesSettings);
+}
+
+
+/*!	Sets the scale of a workspace, or with \a workspace -1 the system's,
+	which every workspace then uses: workspaces lose their own scales, as
+	they lose their own screen modes when Screen applies one to all.
+	A workspace's scale of 0 makes it use the system's again.
+	You must not hold any window lock when calling this method.
+*/
+void
+Desktop::SetUIScale(int32 workspace, float scale)
+{
+	{
+		LockedDesktopSettings settings(this);
+		if (workspace < 0) {
+			settings.SetSystemUIScale(scale);
+			for (int32 i = 0; i < kMaxWorkspaces; i++) {
+				if (fWorkspaces[i].UIScale() > 0.0f) {
+					fWorkspaces[i].SetUIScale(0.0f);
+					StoreWorkspaceConfiguration(i);
+				}
+			}
+		} else if (workspace < kMaxWorkspaces) {
+			// also a hidden workspace, so that Screen can revert its scale
+			fWorkspaces[workspace].SetUIScale(scale);
+			StoreWorkspaceConfiguration(workspace);
+		} else
+			return;
+	}
+
+	_UpdateUIScale();
+}
+
+
+/*!	Returns the scale of a workspace, 0 if it uses the system's, or with
+	\a workspace -1 the system's.
+*/
+float
+Desktop::UIScale(int32 workspace)
+{
+	AutoReadLocker _(fWindowLock);
+	if (workspace < 0)
+		return fSettings->SystemUIScale();
+	if (workspace >= kMaxWorkspaces)
+		return 0.0f;
+	return fWorkspaces[workspace].UIScale();
 }
 
 
@@ -1680,8 +1746,11 @@ Desktop::HideWindow(Window* window, bool fromMinimize)
 	} else
 		_WindowChanged(window);
 
-	if (FocusWindow() == window)
+	if (FocusWindow() == window) {
+		// A focus lock of another window must not keep the focus here
+		fLockedFocusWindow = NULL;
 		SetFocusWindow();
+	}
 
 	_WindowRemoved(window);
 
@@ -2080,6 +2149,22 @@ Desktop::RemoveWindow(Window *window)
 	if (!window->IsNormal())
 		fSubsetWindows.RemoveWindow(window);
 
+	// The Window object is about to be destroyed. Drop every Desktop pointer
+	// that still names it so SetFocusWindow() cannot dereference a stale
+	// fFocus (Haiku #19134).
+	if (fFocus == window) {
+		fFocus = NULL;
+		SetFocusWindow();
+	}
+	if (fWindowUnderMouse == window)
+		fWindowUnderMouse = NULL;
+	if (fMouseEventWindow == window)
+		fMouseEventWindow = NULL;
+	for (int32 i = 0; i < kMaxWorkspaces; i++) {
+		if (fLastWorkspaceFocus[i] == window)
+			fLastWorkspaceFocus[i] = NULL;
+	}
+
 	_ChangeWindowWorkspaces(window, window->Workspaces(), 0);
 
 	NotifyWindowRemoved(window);
@@ -2422,6 +2507,13 @@ Desktop::SetFocusWindow(Window* nextFocus)
 	if (!LockAllWindows())
 		return;
 
+	// fFocus may still name a Window that RemoveWindow() already took out of
+	// fAllWindows. HasWindow() follows the list anchors on the Window object,
+	// so a destroyed pointer must not be passed to it. ValidateWindow() only
+	// compares pointers while walking the live list.
+	if (fFocus != NULL && !fAllWindows.ValidateWindow(fFocus))
+		fFocus = NULL;
+
 	// test for B_LOCK_WINDOW_FOCUS
 	if (fLockedFocusWindow && nextFocus != fLockedFocusWindow) {
 		UnlockAllWindows();
@@ -2489,14 +2581,16 @@ Desktop::SetFocusWindow(Window* nextFocus)
 
 	if (fFocus != NULL) {
 		fFocus->SetFocus(false);
-		oldActiveApp = fFocus->ServerWindow()->App()->ClientTeam();
+		if (fFocus->ServerWindow() != NULL && fFocus->ServerWindow()->App() != NULL)
+			oldActiveApp = fFocus->ServerWindow()->App()->ClientTeam();
 	}
 
 	fFocus = nextFocus;
 
 	if (fFocus != NULL) {
 		fFocus->SetFocus(true);
-		newActiveApp = fFocus->ServerWindow()->App()->ClientTeam();
+		if (fFocus->ServerWindow() != NULL && fFocus->ServerWindow()->App() != NULL)
+			newActiveApp = fFocus->ServerWindow()->App()->ClientTeam();
 
 		// move current focus to the end of the focus list
 		fFocusList.RemoveWindow(fFocus);
@@ -2592,6 +2686,14 @@ Desktop::Redraw()
 {
 	BRegion dirty(fVirtualScreen.Frame());
 	MarkDirty(dirty);
+}
+
+
+status_t
+Desktop::SetInternalPanelPower(bool enabled)
+{
+	AutoWriteLocker screenLocker(fScreenLock);
+	return HWInterface()->SetInternalPanelPower(enabled);
 }
 
 
@@ -3554,6 +3656,10 @@ Desktop::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			break;
 		}
 
+		case AS_UPDATE_UI_SCALE:
+			_UpdateUIScale();
+			break;
+
 		case AS_TALK_TO_DESKTOP_LISTENER:
 		{
 			port_id clientReplyPort;
@@ -3683,54 +3789,172 @@ Desktop::_Windows(int32 index)
 }
 
 
+static uint8
+current_local_hour()
+{
+	time_t now = time(NULL);
+	struct tm localTime;
+	return localtime_r(&now, &localTime) != NULL
+		? (uint8)(localTime.tm_hour % 24) : 12;
+}
+
+
 void
 Desktop::_FlushPendingColors()
 {
-	// Update all windows while we are holding the write lock.
-
 	int32 count = fPendingColors.CountNames(B_RGB_32_BIT_TYPE);
-	if (count == 0)
+	if (count <= 0)
 		return;
 
-	bool changed[count];
-	LockedDesktopSettings settings(this);
-	settings.SetUIColors(fPendingColors, &changed[0]);
+	ArrayDeleter<bool> changed(new(std::nothrow) bool[count]);
+	if (!changed.IsSet())
+		return;
+	memset(changed.Get(), 0, sizeof(bool) * count);
 
-	int32 index = 0;
-	char* name = NULL;
-	type_code type = B_RGB_32_BIT_TYPE;
-	rgb_color color;
-	color_which which = B_NO_COLOR;
-	BMessage clientMessage(B_COLORS_UPDATED);
-
-	while (fPendingColors.GetInfo(type, index, &name, &type) == B_OK) {
-		which = which_ui_color(name);
-		if (which == B_NO_COLOR || fPendingColors.FindColor(name,
-				&color) != B_OK || !changed[index]) {
-			++index;
-			continue;
-		}
-
-		for (Window* window = fAllWindows.FirstWindow(); window != NULL;
-				window = window->NextWindow(kAllWindowList)) {
-			ColorUpdated(window, which, color);
-		}
-
-		// Ensure client only gets list of changed colors
-		clientMessage.AddColor(name, color);
-		++index;
+	{
+		LockedDesktopSettings settings(this);
+		settings.SetUIColors(fPendingColors, changed.Get());
 	}
 
-	// Notify client applications
-	BAutolock appListLock(fApplicationsLock);
-	for (int32 index = 0; index < fApplications.CountItems(); ++index) {
-		fApplications.ItemAt(index)->SendMessageToClient(&clientMessage);
-	}
-
+	_NotifyColorChanges(fPendingColors, changed.Get());
 	fPendingColors.MakeEmpty();
+}
 
-	// A window's shadow goes with how dark the colors are.
-	WindowShapesChanged();
+
+void
+Desktop::_NotifyColorChanges(const BMessage& colors, const bool* changed)
+{
+	BMessage clientMessage(B_COLORS_UPDATED);
+	{
+		AutoWriteLocker windowLocker(fWindowLock);
+		int32 index = 0;
+		char* name = NULL;
+		type_code type = B_RGB_32_BIT_TYPE;
+		rgb_color color;
+
+		while (colors.GetInfo(B_RGB_32_BIT_TYPE, index, &name, &type) == B_OK) {
+			color_which which = which_ui_color(name);
+			if (which != B_NO_COLOR && changed[index]
+				&& colors.FindColor(name, &color) == B_OK) {
+				for (Window* w = fAllWindows.FirstWindow(); w != NULL;
+						w = w->NextWindow(kAllWindowList)) {
+					ColorUpdated(w, which, color);
+				}
+				clientMessage.AddColor(name, color);
+			}
+			++index;
+		}
+	}
+
+	if (clientMessage.CountNames(B_RGB_32_BIT_TYPE) > 0) {
+		{
+			BAutolock appListLock(fApplicationsLock);
+			for (int32 i = 0; i < fApplications.CountItems(); ++i)
+				fApplications.ItemAt(i)->SendMessageToClient(&clientMessage);
+		}
+		WindowShapesChanged();
+	}
+}
+
+
+bool
+Desktop::_ApplyPaletteLocked(LockedDesktopSettings& settings, bool dark,
+	rgb_color accent, BMessage& colors, ArrayDeleter<bool>& changed,
+	bool trackChanged)
+{
+	rgb_color palette[kColorWhichCount];
+	BPrivate::AppearanceTheme::BuildPalette(dark, accent, palette);
+
+	for (int32 i = 0; i < kColorWhichCount; ++i) {
+		color_which which = index_to_color_which(i);
+		const char* name = color_which_to_index(which) >= 0
+			? ui_color_name(which) : NULL;
+		if (name != NULL)
+			colors.AddColor(name, palette[i]);
+	}
+
+	int32 count = colors.CountNames(B_RGB_32_BIT_TYPE);
+	if (count <= 0)
+		return false;
+
+	if (trackChanged) {
+		changed.SetTo(new(std::nothrow) bool[count]);
+		if (changed.IsSet())
+			memset(changed.Get(), 0, sizeof(bool) * count);
+	}
+	settings.SetUIColors(colors, changed.Get());
+	return true;
+}
+
+
+void
+Desktop::_ApplyInitialAutoAppearance()
+{
+	LockedDesktopSettings settings(this);
+	appearance_mode curMode = B_APPEARANCE_LIGHT;
+	rgb_color curAccent = BPrivate::AppearanceTheme::DefaultAccent();
+	appearance_schedule curSched = BPrivate::AppearanceTheme::DefaultSchedule();
+	settings.GetAppearanceSettings(&curMode, &curAccent, &curSched);
+	bool dark = BPrivate::AppearanceTheme::ResolveEffectiveDark(curMode,
+		curSched, current_local_hour());
+
+	rgb_color bg = settings.UIColor(B_PANEL_BACKGROUND_COLOR);
+	rgb_color fg = settings.UIColor(B_PANEL_TEXT_COLOR);
+	bool valid = bg != B_TRANSPARENT_COLOR && fg != B_TRANSPARENT_COLOR;
+	if (!valid || (fg.Brightness() > bg.Brightness()) != dark) {
+		BMessage colors;
+		ArrayDeleter<bool> unused;
+		_ApplyPaletteLocked(settings, dark, curAccent, colors, unused, false);
+	}
+}
+
+
+status_t
+Desktop::SetAppearanceSettings(uint32 mask, appearance_mode mode,
+	rgb_color accent, const appearance_schedule& schedule)
+{
+	using namespace BPrivate::AppearanceTheme;
+
+	if (!IsValidAppearanceSettings(mask, mode, schedule))
+		return B_BAD_VALUE;
+
+	uint8 localHour = current_local_hour();
+	BMessage colors;
+	ArrayDeleter<bool> changed;
+	bool applied = false;
+
+	{
+		LockedDesktopSettings settings(this);
+		appearance_mode curMode = B_APPEARANCE_LIGHT;
+		rgb_color curAccent = DefaultAccent();
+		appearance_schedule curSched = DefaultSchedule();
+		settings.GetAppearanceSettings(&curMode, &curAccent, &curSched);
+
+		bool wasDark = ResolveEffectiveDark(curMode, curSched, localHour);
+		appearance_mode newMode = (mask & kAppearanceMaskMode) != 0
+			? mode : curMode;
+		rgb_color newAccent = (mask & kAppearanceMaskAccent) != 0
+			? accent : curAccent;
+		appearance_schedule newSched = (mask & kAppearanceMaskSchedule) != 0
+			? schedule : curSched;
+		bool isDark = ResolveEffectiveDark(newMode, newSched, localHour);
+
+		bool applyPalette
+			= (mask & (kAppearanceMaskMode | kAppearanceMaskAccent)) != 0
+				|| (newMode == B_APPEARANCE_AUTO && isDark != wasDark);
+
+		settings.SetAppearanceSettings(mask, mode, accent, schedule,
+			!applyPalette);
+		if (applyPalette) {
+			applied = _ApplyPaletteLocked(settings, isDark, newAccent, colors,
+				changed, true);
+		}
+	}
+
+	if (applied && changed.IsSet())
+		_NotifyColorChanges(colors, changed.Get());
+
+	return B_OK;
 }
 
 
@@ -4577,6 +4801,30 @@ Desktop::_SetCurrentWorkspaceConfiguration()
 			_ScreenChanged(fVirtualScreen.ScreenAt(i));
 	}
 	return changedScreens;
+}
+
+
+/*!	Applies the current workspace's scale, or the system's, and tells the
+	applications when that changes the scale in use.
+	You must not hold any window lock when calling this method.
+*/
+void
+Desktop::_UpdateUIScale()
+{
+	bool changed;
+	{
+		LockedDesktopSettings settings(this);
+		const float scale = fWorkspaces[fCurrentWorkspace].UIScale();
+		changed = settings.ApplyUIScale(
+			scale > 0.0f ? scale : settings.SystemUIScale());
+	}
+
+	// Applications get the new font sizes and scale through
+	// AS_GET_SYSTEM_FONTS.
+	if (changed) {
+		BMessage update(B_FONTS_UPDATED);
+		SendMessageToAllClients(&update);
+	}
 }
 
 

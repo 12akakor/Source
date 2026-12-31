@@ -1011,18 +1011,16 @@ object_cache_low_memory(void* dummy, uint32 resources, int32 level)
 
 	MutexLocker cacheListLocker(sObjectCacheListLock);
 
-	// Append the first cache to the end of the queue. We assume that it is
-	// one of the caches that will never be deleted and thus we use it as a
-	// marker.
-	ObjectCache* firstCache = sObjectCaches.RemoveHead();
-	sObjectCaches.Add(firstCache);
+	// Go through the list once. The caches are counted, as any of them can be
+	// deleted while the list is not locked, so that none can mark the end. If
+	// one is deleted, another one is just visited twice.
+	int32 count = sObjectCaches.Count();
 	cacheListLocker.Unlock();
 
-	ObjectCache* cache;
-	do {
+	for (; count > 0; count--) {
 		cacheListLocker.Lock();
 
-		cache = sObjectCaches.RemoveHead();
+		ObjectCache* cache = sObjectCaches.RemoveHead();
 		sObjectCaches.Add(cache);
 
 		MutexLocker maintenanceLocker(sMaintenanceLock);
@@ -1084,17 +1082,22 @@ object_cache_low_memory(void* dummy, uint32 resources, int32 level)
 		maintenanceLocker.Lock();
 
 		if (cache->maintenance_delete) {
+			// Like the maintainer, delete without sMaintenanceLock: freeing
+			// the slabs takes MemoryManager's lock, and MemoryManager holds
+			// that one when it requests maintenance.
+			maintenanceLocker.Unlock();
 			delete_object_cache_internal(cache);
 			continue;
 		}
 
 		cache->maintenance_in_progress = false;
 
-		if (cache->maintenance_resize)
+		if (cache->maintenance_resize) {
 			sMaintenanceQueue.Add(cache);
-		else
+			sMaintenanceCondition.NotifyAll();
+		} else
 			cache->maintenance_pending = false;
-	} while (cache != firstCache);
+	}
 }
 
 
@@ -1102,19 +1105,18 @@ static status_t
 object_cache_maintainer(void*)
 {
 	while (true) {
+		// Perform memory manager maintenance, if needed. Don't wait for an
+		// empty queue: with failing resizes it may never be empty.
+		if (MemoryManager::MaintenanceNeeded())
+			MemoryManager::PerformMaintenance();
+
 		MutexLocker locker(sMaintenanceLock);
 
 		// wait for the next request
-		while (sMaintenanceQueue.IsEmpty()) {
-			// perform memory manager maintenance, if needed
-			if (MemoryManager::MaintenanceNeeded()) {
-				locker.Unlock();
-				MemoryManager::PerformMaintenance();
-				locker.Lock();
-				continue;
-			}
-
-			sMaintenanceCondition.Wait(locker.Get());
+		if (sMaintenanceQueue.IsEmpty()) {
+			if (!MemoryManager::MaintenanceNeeded())
+				sMaintenanceCondition.Wait(locker.Get());
+			continue;
 		}
 
 		ObjectCache* cache = sMaintenanceQueue.RemoveHead();
@@ -1149,7 +1151,20 @@ object_cache_maintainer(void*)
 				if (error != B_OK) {
 					dprintf("object cache resizer: Failed to resize object "
 						"cache %p!\n", cache);
-					break;
+					// Memory is short. Each allocation from the slabs below
+					// the reserve requests a resize again, so wait a little,
+					// to not fail over and over.
+					cacheLocker.Unlock();
+					snooze(100000);
+					locker.Lock();
+					if (cache->maintenance_resize
+						&& !cache->maintenance_delete) {
+						// Let the other caches go first.
+						cache->maintenance_in_progress = false;
+						sMaintenanceQueue.Add(cache);
+						break;
+					}
+					continue;
 				}
 			}
 
@@ -1437,6 +1452,11 @@ object_cache_get_usage(object_cache* cache, size_t* _allocatedMemory)
 void
 slab_init(kernel_args* args)
 {
+	// Before any object cache exists: vm_init() already sets minimum
+	// reserves, which queue caches for the maintainer.
+	new(&sMaintenanceQueue) MaintenanceQueue;
+	sMaintenanceCondition.Init(&sMaintenanceQueue, "object cache maintainer");
+
 	MemoryManager::Init(args);
 
 	new (&sObjectCaches) ObjectCacheList();
@@ -1503,9 +1523,6 @@ slab_init_post_sem()
 void
 slab_init_post_thread()
 {
-	new(&sMaintenanceQueue) MaintenanceQueue;
-	sMaintenanceCondition.Init(&sMaintenanceQueue, "object cache maintainer");
-
 	thread_id objectCacheResizer = spawn_kernel_thread(object_cache_maintainer,
 		"object cache resizer", B_URGENT_PRIORITY, NULL);
 	if (objectCacheResizer < 0) {
