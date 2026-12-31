@@ -636,6 +636,9 @@ Desktop::Init()
 	}
 #endif
 
+	if (fWorkspaces[0].UIScale() > 0.0f)
+		fSettings->ApplyUIScale(fWorkspaces[0].UIScale());
+
 	fCursorManager.InitializeCursors(gUIScale);
 
 	fVirtualScreen.HWInterface()->MoveCursorTo(
@@ -1280,6 +1283,14 @@ Desktop::SetWorkspace(int32 index, bool moveFocusWindow)
 	_SetWorkspace(index, moveFocusWindow);
 	UnlockAllWindows();
 
+	if (fWindowLock.IsWriteLocked()) {
+		// ActivateWindow() holds it: the windows told of a new scale can't
+		// read their ports until it's released.
+		BPrivate::LinkSender link(MessagePort());
+		link.StartMessage(AS_UPDATE_UI_SCALE);
+		link.Flush();
+	} else
+		_UpdateUIScale();
 	_SendFakeMouseMoved();
 }
 
@@ -1309,8 +1320,10 @@ Desktop::SetWorkspacesLayout(int32 newColumns, int32 newRows)
 
 	UnlockAllWindows();
 
-	if (workspaceChanged)
+	if (workspaceChanged) {
+		_UpdateUIScale();
 		_SendFakeMouseMoved();
+	}
 
 	return B_OK;
 }
@@ -1352,6 +1365,52 @@ Desktop::StoreWorkspaceConfiguration(int32 index)
 
 	fSettings->SetWorkspacesMessage(index, settings);
 	fSettings->Save(kWorkspacesSettings);
+}
+
+
+/*!	Sets the scale of a workspace, or with \a workspace -1 the system's,
+	which every workspace then uses: workspaces lose their own scales, as
+	they lose their own screen modes when Screen applies one to all.
+	A workspace's scale of 0 makes it use the system's again.
+	You must not hold any window lock when calling this method.
+*/
+void
+Desktop::SetUIScale(int32 workspace, float scale)
+{
+	{
+		LockedDesktopSettings settings(this);
+		if (workspace < 0) {
+			settings.SetSystemUIScale(scale);
+			for (int32 i = 0; i < kMaxWorkspaces; i++) {
+				if (fWorkspaces[i].UIScale() > 0.0f) {
+					fWorkspaces[i].SetUIScale(0.0f);
+					StoreWorkspaceConfiguration(i);
+				}
+			}
+		} else if (workspace < kMaxWorkspaces) {
+			// also a hidden workspace, so that Screen can revert its scale
+			fWorkspaces[workspace].SetUIScale(scale);
+			StoreWorkspaceConfiguration(workspace);
+		} else
+			return;
+	}
+
+	_UpdateUIScale();
+}
+
+
+/*!	Returns the scale of a workspace, 0 if it uses the system's, or with
+	\a workspace -1 the system's.
+*/
+float
+Desktop::UIScale(int32 workspace)
+{
+	AutoReadLocker _(fWindowLock);
+	if (workspace < 0)
+		return fSettings->SystemUIScale();
+	if (workspace >= kMaxWorkspaces)
+		return 0.0f;
+	return fWorkspaces[workspace].UIScale();
 }
 
 
@@ -1687,8 +1746,11 @@ Desktop::HideWindow(Window* window, bool fromMinimize)
 	} else
 		_WindowChanged(window);
 
-	if (FocusWindow() == window)
+	if (FocusWindow() == window) {
+		// A focus lock of another window must not keep the focus here
+		fLockedFocusWindow = NULL;
 		SetFocusWindow();
+	}
 
 	_WindowRemoved(window);
 
@@ -2087,6 +2149,22 @@ Desktop::RemoveWindow(Window *window)
 	if (!window->IsNormal())
 		fSubsetWindows.RemoveWindow(window);
 
+	// The Window object is about to be destroyed. Drop every Desktop pointer
+	// that still names it so SetFocusWindow() cannot dereference a stale
+	// fFocus (Haiku #19134).
+	if (fFocus == window) {
+		fFocus = NULL;
+		SetFocusWindow();
+	}
+	if (fWindowUnderMouse == window)
+		fWindowUnderMouse = NULL;
+	if (fMouseEventWindow == window)
+		fMouseEventWindow = NULL;
+	for (int32 i = 0; i < kMaxWorkspaces; i++) {
+		if (fLastWorkspaceFocus[i] == window)
+			fLastWorkspaceFocus[i] = NULL;
+	}
+
 	_ChangeWindowWorkspaces(window, window->Workspaces(), 0);
 
 	NotifyWindowRemoved(window);
@@ -2429,6 +2507,13 @@ Desktop::SetFocusWindow(Window* nextFocus)
 	if (!LockAllWindows())
 		return;
 
+	// fFocus may still name a Window that RemoveWindow() already took out of
+	// fAllWindows. HasWindow() follows the list anchors on the Window object,
+	// so a destroyed pointer must not be passed to it. ValidateWindow() only
+	// compares pointers while walking the live list.
+	if (fFocus != NULL && !fAllWindows.ValidateWindow(fFocus))
+		fFocus = NULL;
+
 	// test for B_LOCK_WINDOW_FOCUS
 	if (fLockedFocusWindow && nextFocus != fLockedFocusWindow) {
 		UnlockAllWindows();
@@ -2496,14 +2581,16 @@ Desktop::SetFocusWindow(Window* nextFocus)
 
 	if (fFocus != NULL) {
 		fFocus->SetFocus(false);
-		oldActiveApp = fFocus->ServerWindow()->App()->ClientTeam();
+		if (fFocus->ServerWindow() != NULL && fFocus->ServerWindow()->App() != NULL)
+			oldActiveApp = fFocus->ServerWindow()->App()->ClientTeam();
 	}
 
 	fFocus = nextFocus;
 
 	if (fFocus != NULL) {
 		fFocus->SetFocus(true);
-		newActiveApp = fFocus->ServerWindow()->App()->ClientTeam();
+		if (fFocus->ServerWindow() != NULL && fFocus->ServerWindow()->App() != NULL)
+			newActiveApp = fFocus->ServerWindow()->App()->ClientTeam();
 
 		// move current focus to the end of the focus list
 		fFocusList.RemoveWindow(fFocus);
@@ -2599,6 +2686,14 @@ Desktop::Redraw()
 {
 	BRegion dirty(fVirtualScreen.Frame());
 	MarkDirty(dirty);
+}
+
+
+status_t
+Desktop::SetInternalPanelPower(bool enabled)
+{
+	AutoWriteLocker screenLocker(fScreenLock);
+	return HWInterface()->SetInternalPanelPower(enabled);
 }
 
 
@@ -3560,6 +3655,10 @@ Desktop::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			SetWorkspace(index, moveFocusWindow);
 			break;
 		}
+
+		case AS_UPDATE_UI_SCALE:
+			_UpdateUIScale();
+			break;
 
 		case AS_TALK_TO_DESKTOP_LISTENER:
 		{
@@ -4702,6 +4801,30 @@ Desktop::_SetCurrentWorkspaceConfiguration()
 			_ScreenChanged(fVirtualScreen.ScreenAt(i));
 	}
 	return changedScreens;
+}
+
+
+/*!	Applies the current workspace's scale, or the system's, and tells the
+	applications when that changes the scale in use.
+	You must not hold any window lock when calling this method.
+*/
+void
+Desktop::_UpdateUIScale()
+{
+	bool changed;
+	{
+		LockedDesktopSettings settings(this);
+		const float scale = fWorkspaces[fCurrentWorkspace].UIScale();
+		changed = settings.ApplyUIScale(
+			scale > 0.0f ? scale : settings.SystemUIScale());
+	}
+
+	// Applications get the new font sizes and scale through
+	// AS_GET_SYSTEM_FONTS.
+	if (changed) {
+		BMessage update(B_FONTS_UPDATED);
+		SendMessageToAllClients(&update);
+	}
 }
 
 

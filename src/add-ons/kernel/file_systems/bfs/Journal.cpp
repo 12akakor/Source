@@ -15,6 +15,10 @@
 #include "Inode.h"
 
 
+static const uint32 kMinLogSize = 10;
+	// Journal::fMaxTransactionSize would wrap around below that
+
+
 struct run_array {
 	int32		count;
 	int32		max_runs;
@@ -450,20 +454,50 @@ Journal::Journal(Volume* volume)
 }
 
 
+/*!	Uninit() must have been called, and the block cache must be gone: it
+	calls _TransactionWritten() for the entries that are still in the log.
+*/
 Journal::~Journal()
 {
-	// Stop the log flusher first: it uses the locks destroyed below. The
-	// last flush retires the remaining log entries itself.
+	while (LogEntry* entry = fEntries.RemoveHead())
+		delete entry;
+
+	recursive_lock_destroy(&fLock);
+	mutex_destroy(&fEntriesLock);
+	mutex_destroy(&fRetireLock);
+}
+
+
+/*!	Stops the log flusher, and writes back the log and all blocks. If that
+	fails, log entries remain that the block cache may still write back, and
+	notify the journal about, until it is deleted.
+*/
+void
+Journal::Uninit()
+{
+	// Stop the log flusher first; the last flush retires the remaining log
+	// entries itself.
 	sem_id logFlusher = fLogFlusherSem;
 	fLogFlusherSem = -1;
 	delete_sem(logFlusher);
 	wait_for_thread(fLogFlusher, NULL);
 
 	FlushLogAndBlocks();
+	if (fUnwrittenTransactions != 0) {
+		// Only a part of it may have fit into the log
+		FlushLogAndBlocks();
+	}
 
-	recursive_lock_destroy(&fLock);
-	mutex_destroy(&fEntriesLock);
-	mutex_destroy(&fRetireLock);
+	if (fUnwrittenTransactions != 0) {
+		// The last transaction could not be written, for example because a
+		// block could not be read, or the log is too small for it. The block
+		// cache must not be deleted while it is open.
+		FATAL(("dropping a transaction that could not be written!\n"));
+		AbortUnwrittenChanges();
+
+		// This retires the log entries that are written back now
+		FlushLogAndBlocks();
+	}
 }
 
 
@@ -604,10 +638,11 @@ Journal::ReplayLog()
 	// Older versions could store a log end equal to the log size (when an
 	// entry ended exactly at the end of the log), so compare positions
 	// modulo the log size.
-	if (fLogSize == 0) {
-		// Only a damaged or crafted disk has a log of zero blocks; it can
-		// neither be replayed nor written. Volume::Mount() then mounts the
-		// volume read-only.
+	if (fLogSize < kMinLogSize) {
+		// Only a damaged or crafted disk has such a small log. Changes would
+		// seem to succeed, but may not fit into it, and get lost when
+		// unmounting. Volume::Mount() then mounts the volume read-only.
+		FATAL(("log of %" B_PRIu32 " blocks is too small!\n", fLogSize));
 		return B_BAD_DATA;
 	}
 	int32 logEnd = fVolume->LogEnd() % fLogSize;
@@ -1232,6 +1267,22 @@ status_t
 Journal::FlushLogAndBlocks()
 {
 	return _FlushLog(true, true);
+}
+
+
+/*!	Undoes all changes that are not in the log yet. There must be no owner of
+	the current transaction anymore.
+*/
+void
+Journal::AbortUnwrittenChanges()
+{
+	RecursiveLocker locker(fLock);
+
+	if (fUnwrittenTransactions == 0)
+		return;
+
+	fHasSubtransaction = false;
+	_TransactionDone(false);
 }
 
 
