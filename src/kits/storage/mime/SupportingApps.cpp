@@ -35,6 +35,17 @@ namespace BPrivate {
 namespace Storage {
 namespace Mime {
 
+//! Looks \a key up without adding it to \a map.
+static const std::set<std::string>&
+find_set(const std::map<std::string, std::set<std::string> >& map,
+	const std::string& key)
+{
+	static const std::set<std::string> kEmptySet;
+	std::map<std::string, std::set<std::string> >::const_iterator i
+		= map.find(key);
+	return i != map.end() ? i->second : kEmptySet;
+}
+
 
 /*!
 	\class SupportingApps
@@ -52,6 +63,16 @@ SupportingApps::SupportingApps(DatabaseLocation* databaseLocation)
 
 SupportingApps::~SupportingApps()
 {
+}
+
+
+/*!	\brief Forgets what was read from the database, after it was changed by
+	something else than this object. It is read again when it is needed.
+*/
+void
+SupportingApps::Invalidate()
+{
+	fHaveDoneFullBuild = false;
 }
 
 
@@ -86,7 +107,8 @@ SupportingApps::GetSupportingApps(const char *type, BMessage *apps)
 
 	if (mime.IsSupertypeOnly()) {
 		// Add the apps that support this supertype (plus their count)
-		std::set<std::string> &superApps = fSupportingApps[typeString.String()];
+		const std::set<std::string> &superApps = find_set(fSupportingApps,
+			typeString.String());
 		int32 count = 0;
 		std::set<std::string>::const_iterator i;
 		for (i = superApps.begin(); i != superApps.end() && status == B_OK; i++) {
@@ -97,7 +119,8 @@ SupportingApps::GetSupportingApps(const char *type, BMessage *apps)
 			status = apps->AddInt32(kSupportingAppsSuperCountField, count);
 	} else {
 		// Add the apps that support this subtype (plus their count)
-		std::set<std::string> &subApps = fSupportingApps[typeString.String()];
+		const std::set<std::string> &subApps = find_set(fSupportingApps,
+			typeString.String());
 		int32 count = 0;
 		std::set<std::string>::const_iterator i;
 		for (i = subApps.begin(); i != subApps.end() && status == B_OK; i++) {
@@ -114,7 +137,8 @@ SupportingApps::GetSupportingApps(const char *type, BMessage *apps)
 		if (status == B_OK)
 			status = superMime.InitCheck();
 		if (status == B_OK) {
-			std::set<std::string> &superApps = fSupportingApps[superMime.Type()];
+			const std::set<std::string> &superApps = find_set(
+				fSupportingApps, superMime.Type());
 			count = 0;
 			for (i = superApps.begin(); i != superApps.end() && status == B_OK; i++) {
 				if (subApps.find(*i) == subApps.end()) {

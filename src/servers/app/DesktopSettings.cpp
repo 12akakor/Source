@@ -13,11 +13,13 @@
 #include "DesktopSettings.h"
 #include "DesktopSettingsPrivate.h"
 
+#include <Autolock.h>
 #include <Directory.h>
 #include <File.h>
 #include <FindDirectory.h>
 #include <Path.h>
 
+#include <AppearanceTheme.h>
 #include <DefaultColors.h>
 #include <InterfaceDefs.h>
 #include <ServerReadOnlyMemory.h>
@@ -65,6 +67,7 @@ unscaled_size(float size)
 DesktopSettingsPrivate::DesktopSettingsPrivate(server_read_only_memory* shared)
 	:
 	fFontSettingsLoadStatus(B_NO_INIT),
+	fAppearanceLock("desktop appearance settings"),
 	fShared(*shared)
 {
 	// if the on-disk settings are not complete, the defaults will be kept
@@ -85,6 +88,7 @@ DesktopSettingsPrivate::_SetDefaults()
 	fBoldFont = *gFontManager->DefaultBoldFont();
 	fFixedFont = *gFontManager->DefaultFixedFont();
 	gUIScale = 1.0f;
+	fSystemUIScale = 1.0f;
 
 	fMouseMode = B_NORMAL_MOUSE;
 	fFocusFollowsMouseMode = B_NORMAL_FOCUS_FOLLOWS_MOUSE;
@@ -133,6 +137,9 @@ DesktopSettingsPrivate::_SetDefaults()
 	fCompositedGlass = COMPOSITED_GLASS_DEFAULT;
 	fCompositedGlassOpacity = COMPOSITED_GLASS_OPACITY_DEFAULT;
 	fCompositedLampEffect = COMPOSITED_LAMP_EFFECT_DEFAULT;
+	fAppearanceMode = B_APPEARANCE_LIGHT;
+	fAccentColor = BPrivate::AppearanceTheme::DefaultAccent();
+	fAppearanceSchedule = BPrivate::AppearanceTheme::DefaultSchedule();
 	gDefaultHintingMode = HINTING_MODE_ON;
 	gSubpixelAverageWeight = 120;
 	gSubpixelOrderingRGB = true;
@@ -425,6 +432,36 @@ DesktopSettingsPrivate::_Load()
 					fShared.colors[i] = B_TRANSPARENT_COLOR;
 				}
 			}
+
+			// semantic appearance mode, accent color, and Auto schedule
+			int32 rawMode;
+			if (settings.FindInt32("appearance mode", &rawMode) == B_OK
+				&& BPrivate::AppearanceTheme::IsValidMode(
+					(appearance_mode)rawMode)) {
+				fAppearanceMode = (appearance_mode)rawMode;
+			} else {
+				const rgb_color bg = UIColor(B_PANEL_BACKGROUND_COLOR);
+				const rgb_color fg = UIColor(B_PANEL_TEXT_COLOR);
+				if (bg != B_TRANSPARENT_COLOR && fg != B_TRANSPARENT_COLOR
+					&& fg.Brightness() > bg.Brightness()) {
+					fAppearanceMode = B_APPEARANCE_DARK;
+				}
+			}
+
+			rgb_color accent;
+			if (settings.FindColor("accent color", &accent) == B_OK) {
+				accent.alpha = 255;
+				fAccentColor = accent;
+			}
+
+			appearance_schedule loaded;
+			if (settings.FindUInt8("auto dark start", &loaded.dark_start_hour)
+					== B_OK
+				&& settings.FindUInt8("auto dark end", &loaded.dark_end_hour)
+					== B_OK
+				&& BPrivate::AppearanceTheme::IsValidSchedule(loaded)) {
+				fAppearanceSchedule = loaded;
+			}
 		}
 	}
 
@@ -449,6 +486,7 @@ DesktopSettingsPrivate::_Load()
 		float scale = fPlainFont.Size()
 			/ gFontManager->DefaultPlainFont()->Size();
 		gUIScale = clamp_ui_scale(roundf(scale * 4) / 4);
+		fSystemUIScale = gUIScale;
 	}
 
 	fPlainSize = unscaled_size(fPlainFont.Size());
@@ -518,7 +556,7 @@ DesktopSettingsPrivate::Save(uint32 mask)
 			settings.AddFloat("fixed size", fFixedSize);
 
 			settings.AddInt32("hinting", gDefaultHintingMode);
-			settings.AddFloat("ui scale", gUIScale);
+			settings.AddFloat("ui scale", fSystemUIScale);
 
 			BFile file;
 			status = file.SetTo(path.Path(), B_CREATE_FILE | B_ERASE_FILE
@@ -608,6 +646,16 @@ DesktopSettingsPrivate::Save(uint32 mask)
 				settings.AddInt32(colorName, (const int32&)fShared.colors[i]);
 			}
 
+			{
+				BAutolock locker(fAppearanceLock);
+				settings.AddInt32("appearance mode", (int32)fAppearanceMode);
+				settings.AddColor("accent color", fAccentColor);
+				settings.AddUInt8("auto dark start",
+					fAppearanceSchedule.dark_start_hour);
+				settings.AddUInt8("auto dark end",
+					fAppearanceSchedule.dark_end_hour);
+			}
+
 			BFile file;
 			status = file.SetTo(path.Path(), B_CREATE_FILE | B_ERASE_FILE
 				| B_READ_WRITE);
@@ -679,6 +727,32 @@ DesktopSettingsPrivate::DefaultFixedFont() const
 void
 DesktopSettingsPrivate::SetUIScale(float scale, bool save)
 {
+	const bool changed = ApplyUIScale(scale);
+	fSystemUIScale = gUIScale;
+	if (save && changed)
+		Save(kFontSettings | kAppearanceSettings);
+}
+
+
+//!	Sets the scale saved for the system, without applying it.
+void
+DesktopSettingsPrivate::SetSystemUIScale(float scale)
+{
+	scale = clamp_ui_scale(scale);
+	if (scale == fSystemUIScale)
+		return;
+
+	fSystemUIScale = scale;
+	Save(kFontSettings | kAppearanceSettings);
+}
+
+
+/*!	Makes \a scale the one in use, which may be a workspace's own, without
+	saving it. Returns whether it changed.
+*/
+bool
+DesktopSettingsPrivate::ApplyUIScale(float scale)
+{
 	scale = clamp_ui_scale(scale);
 	const bool changed = scale != gUIScale;
 
@@ -687,9 +761,7 @@ DesktopSettingsPrivate::SetUIScale(float scale, bool save)
 	fBoldFont.SetSize(fBoldSize * scale);
 	fFixedFont.SetSize(fFixedSize * scale);
 	fMenuInfo.font_size = fMenuFontSize * scale;
-
-	if (save && changed)
-		Save(kFontSettings | kAppearanceSettings);
+	return changed;
 }
 
 
@@ -927,6 +999,45 @@ DesktopSettingsPrivate::UIColor(color_which which) const
 		return invalidColor;
 
 	return fShared.colors[index];
+}
+
+
+void
+DesktopSettingsPrivate::SetAppearanceSettings(uint32 mask,
+	appearance_mode mode, rgb_color accent,
+	const appearance_schedule& schedule, bool save)
+{
+	{
+		BAutolock locker(fAppearanceLock);
+		if ((mask & BPrivate::AppearanceTheme::kAppearanceMaskMode) != 0
+			&& BPrivate::AppearanceTheme::IsValidMode(mode)) {
+			fAppearanceMode = mode;
+		}
+		if ((mask & BPrivate::AppearanceTheme::kAppearanceMaskAccent) != 0) {
+			accent.alpha = 255;
+			fAccentColor = accent;
+		}
+		if ((mask & BPrivate::AppearanceTheme::kAppearanceMaskSchedule) != 0
+			&& BPrivate::AppearanceTheme::IsValidSchedule(schedule)) {
+			fAppearanceSchedule = schedule;
+		}
+	}
+	if (save)
+		Save(kAppearanceSettings);
+}
+
+
+void
+DesktopSettingsPrivate::GetAppearanceSettings(appearance_mode* mode,
+	rgb_color* accent, appearance_schedule* schedule) const
+{
+	BAutolock locker(fAppearanceLock);
+	if (mode != NULL)
+		*mode = fAppearanceMode;
+	if (accent != NULL)
+		*accent = fAccentColor;
+	if (schedule != NULL)
+		*schedule = fAppearanceSchedule;
 }
 
 
@@ -1239,6 +1350,13 @@ DesktopSettings::WorkspacesCount() const
 }
 
 
+float
+DesktopSettings::SystemUIScale() const
+{
+	return fSettings->SystemUIScale();
+}
+
+
 int32
 DesktopSettings::WorkspacesColumns() const
 {
@@ -1264,6 +1382,14 @@ rgb_color
 DesktopSettings::UIColor(color_which which) const
 {
 	return fSettings->UIColor(which);
+}
+
+
+void
+DesktopSettings::GetAppearanceSettings(appearance_mode* mode,
+	rgb_color* accent, appearance_schedule* schedule) const
+{
+	fSettings->GetAppearanceSettings(mode, accent, schedule);
 }
 
 
@@ -1416,12 +1542,18 @@ LockedDesktopSettings::SetDefaultFixedFont(const ServerFont &font)
 }
 
 
-bool
-LockedDesktopSettings::SetUIScale(float scale)
+void
+LockedDesktopSettings::SetSystemUIScale(float scale)
 {
-	const float old = gUIScale;
-	fSettings->SetUIScale(scale, true);
-	if (gUIScale == old)
+	fSettings->SetSystemUIScale(scale);
+}
+
+
+//!	Returns whether the scale in use changed.
+bool
+LockedDesktopSettings::ApplyUIScale(float scale)
+{
+	if (!fSettings->ApplyUIScale(scale))
 		return false;
 
 	fFontsChanged = true;
@@ -1474,7 +1606,16 @@ LockedDesktopSettings::SetShowAllDraggers(bool show)
 void
 LockedDesktopSettings::SetUIColors(const BMessage& colors, bool* changed)
 {
-	fSettings->SetUIColors(colors, &changed[0]);
+	fSettings->SetUIColors(colors, changed);
+}
+
+
+void
+LockedDesktopSettings::SetAppearanceSettings(uint32 mask,
+	appearance_mode mode, rgb_color accent,
+	const appearance_schedule& schedule, bool save)
+{
+	fSettings->SetAppearanceSettings(mask, mode, accent, schedule, save);
 }
 
 

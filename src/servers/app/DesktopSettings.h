@@ -71,11 +71,16 @@ public:
 			bool				ShowAllDraggers() const;
 
 			int32				WorkspacesCount() const;
+			float				SystemUIScale() const;
 			int32				WorkspacesColumns() const;
 			int32				WorkspacesRows() const;
 			const BMessage*		WorkspacesMessage(int32 index) const;
 
 			rgb_color			UIColor(color_which which) const;
+
+			void				GetAppearanceSettings(appearance_mode* mode,
+									rgb_color* accent,
+									appearance_schedule* schedule) const;
 
 			bool				SubpixelAntialiasing() const;
 			bool				CompositedDesktop() const;
@@ -106,7 +111,8 @@ public:
 			void				SetDefaultPlainFont(const ServerFont& font);
 			void				SetDefaultBoldFont(const ServerFont& font);
 			void				SetDefaultFixedFont(const ServerFont& font);
-			bool				SetUIScale(float scale);
+			void				SetSystemUIScale(float scale);
+			bool				ApplyUIScale(float scale);
 
 			void				SetScrollBarInfo(const scroll_bar_info& info);
 			void				SetMenuInfo(const menu_info& info);
@@ -120,6 +126,11 @@ public:
 
 			void				SetUIColors(const BMessage& colors,
 									bool* changed = NULL);
+
+			void				SetAppearanceSettings(uint32 mask,
+									appearance_mode mode, rgb_color accent,
+									const appearance_schedule& schedule,
+									bool save = true);
 
 			void				SetSubpixelAntialiasing(bool subpix);
 			void				SetCompositedDesktop(bool composited);

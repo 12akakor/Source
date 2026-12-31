@@ -29,25 +29,40 @@ for architectureObject in [ MultiArchSubDirSetup ] {
 			USING_LIBGCC=1
 		;
 
-		# arm64 gets memchr, memmove, strcmp, strlen, strncmp and strnlen from
+		# arm64 gets memchr, memcmp, memmove, stpcpy, strchr, strchrnul, strcmp,
+		# strcpy, strlen, strncmp, strnlen and strrchr from
 		# libruntime_loader_arm64.a instead.
 		local muslString
 			= <src!system!libroot!posix!musl!string!$(architecture)> ;
 		local memchrObject = $(muslString)memchr.o ;
+		local memcmpObject
+			= <src!system!libroot!posix!string!$(architecture)>memcmp.o ;
 		local memmoveObject = $(muslString)memmove.o ;
+		local stpcpyObject = $(muslString)stpcpy.o ;
+		local strchrObject = $(muslString)strchr.o ;
+		local strchrnulObject = $(muslString)strchrnul.o ;
+		local strcpyObject = $(muslString)strcpy.o ;
 		local strlenObject = $(muslString)strlen.o ;
 		local strnlenObject = $(muslString)strnlen.o ;
 		local strcmpObject
 			= <src!system!libroot!posix!string!$(architecture)>strcmp.o ;
 		local strncmpObject
 			= <src!system!libroot!posix!string!$(architecture)>strncmp.o ;
+		local strrchrObject
+			= <src!system!libroot!posix!string!$(architecture)>strrchr.o ;
 		if $(TARGET_ARCH) = arm64 {
 			memchrObject = ;
+			memcmpObject = ;
 			memmoveObject = ;
+			stpcpyObject = ;
+			strchrObject = ;
+			strchrnulObject = ;
+			strcpyObject = ;
 			strlenObject = ;
 			strnlenObject = ;
 			strcmpObject = ;
 			strncmpObject = ;
+			strrchrObject = ;
 		}
 
 		AddResources [ MultiArchDefaultGristFiles runtime_loader ]
@@ -75,11 +90,11 @@ for architectureObject in [ MultiArchSubDirSetup ] {
 
 			$(memchrObject)
 			$(memmoveObject)
-			<src!system!libroot!posix!musl!string!$(architecture)>stpcpy.o
+			$(stpcpyObject)
 			<src!system!libroot!posix!musl!string!$(architecture)>strcat.o
-			<src!system!libroot!posix!musl!string!$(architecture)>strchr.o
-			<src!system!libroot!posix!musl!string!$(architecture)>strchrnul.o
-			<src!system!libroot!posix!musl!string!$(architecture)>strcpy.o
+			$(strchrObject)
+			$(strchrnulObject)
+			$(strcpyObject)
 			<src!system!libroot!posix!musl!string!$(architecture)>strcspn.o
 			<src!system!libroot!posix!musl!string!$(architecture)>strlcat.o
 			<src!system!libroot!posix!musl!string!$(architecture)>strlcpy.o
@@ -89,13 +104,13 @@ for architectureObject in [ MultiArchSubDirSetup ] {
 			<src!system!libroot!posix!musl!string!$(architecture)>strspn.o
 			<src!system!libroot!posix!musl!string!$(architecture)>strstr.o
 
-			<src!system!libroot!posix!string!$(architecture)>memcmp.o
+			$(memcmpObject)
 			<src!system!libroot!posix!string!$(architecture)>strcasecmp.o
 			$(strcmpObject)
 			<src!system!libroot!posix!string!$(architecture)>strdup.o
 			<src!system!libroot!posix!string!$(architecture)>strerror.o
 			$(strncmpObject)
-			<src!system!libroot!posix!string!$(architecture)>strrchr.o
+			$(strrchrObject)
 		;
 
 		SEARCH on [ FGristFiles kernel_cpp.cpp ]

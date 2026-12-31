@@ -327,7 +327,13 @@ VMSAv8TranslationMap::FreeTable(phys_addr_t ptPa, uint64_t va, int level,
 
 	uint64_t nextVa = va;
 	uint64_t* pt = TableFromPa(ptPa);
-	for (uint64_t i = 0; i < tableSize; i++) {
+	for (uint64_t i = 0; i < tableSize; i++, nextVa += entrySize) {
+		// Only the destructor frees tables: no CPU uses this map anymore and
+		// nothing maps into it, so a plain load can skip the empty entries,
+		// which are most of them, without an atomic swap each.
+		if (pt[i] == 0)
+			continue;
+
 		uint64_t oldPte = (uint64_t) atomic_get_and_set64((int64*) &pt[i], 0);
 
 		if (level < 3 && (oldPte & kPteTypeMask) == kPteTypeL012Table) {
@@ -339,8 +345,6 @@ VMSAv8TranslationMap::FreeTable(phys_addr_t ptPa, uint64_t va, int level,
 			// acquire sAsidLock for every entry.
 			flush_va_if_accessed(oldPte, nextVa, fASID);
 		}
-
-		nextVa += entrySize;
 	}
 
 	vm_page* page = vm_lookup_page(ptPa >> fPageBits);
@@ -623,7 +627,12 @@ VMSAv8TranslationMap::Map(addr_t va, phys_addr_t pa, uint32 attributes, uint32 m
 	ThreadCPUPinner pinner(thread_get_current_thread());
 
 	ASSERT(ValidateVa(va));
-	uint64_t attr = GetMemoryAttr(attributes, memoryType, fIsKernel);
+
+	// Pages are mapped because they are about to be accessed: start with the
+	// access flag set, as without hardware AF management the first access
+	// would otherwise take an Access flag fault only to set it. The page
+	// daemon still clears it for aging. Protect() keeps the old flag.
+	uint64_t attr = GetMemoryAttr(attributes, memoryType, fIsKernel) | kAttrAF;
 
 	// A queued invalidation may be for this VA: break-before-make requires it
 	// to complete before a new valid PTE is written.

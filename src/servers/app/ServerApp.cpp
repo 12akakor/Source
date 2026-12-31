@@ -39,6 +39,7 @@
 #include <String.h>
 #include <StackOrHeapArray.h>
 
+#include <AppearanceTheme.h>
 #include <FontPrivate.h>
 #include <MessengerPrivate.h>
 #include <PrivateScreen.h>
@@ -1924,21 +1925,40 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			// gets:
 			//	1) float - scale, 1.0 = 100%
 			float scale;
-			if (link.Read<float>(&scale) != B_OK)
+			if (link.Read<float>(&scale) == B_OK)
+				fDesktop->SetUIScale(-1, scale);
+			break;
+		}
+
+		case AS_SET_WORKSPACE_UI_SCALE:
+		{
+			// gets:
+			//	1) int32 - workspace, -1 for the system's scale
+			//	2) float - scale, 1.0 = 100%, 0 for the system's
+			int32 workspace;
+			float scale;
+			if (link.Read<int32>(&workspace) == B_OK
+				&& link.Read<float>(&scale) == B_OK)
+				fDesktop->SetUIScale(workspace, scale);
+			break;
+		}
+
+		case AS_GET_WORKSPACE_UI_SCALE:
+		{
+			// gets:
+			//	1) int32 - workspace, -1 for the system's scale
+			// returns:
+			//	1) float - scale, 1.0 = 100%, 0 if it uses the system's
+			int32 workspace;
+			if (link.Read<int32>(&workspace) != B_OK) {
+				fLink.StartMessage(B_BAD_VALUE);
+				fLink.Flush();
 				break;
-
-			bool changed;
-			{
-				LockedDesktopSettings settings(fDesktop);
-				changed = settings.SetUIScale(scale);
 			}
 
-			// Applications get the new font sizes and scale through
-			// AS_GET_SYSTEM_FONTS.
-			if (changed) {
-				BMessage update(B_FONTS_UPDATED);
-				fDesktop->SendMessageToAllClients(&update);
-			}
+			fLink.StartMessage(B_OK);
+			fLink.Attach<float>(fDesktop->UIScale(workspace));
+			fLink.Flush();
 			break;
 		}
 
@@ -3584,6 +3604,25 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			break;
 		}
 
+		case AS_SET_INTERNAL_PANEL_POWER:
+		{
+			STRACE(("ServerApp %s: AS_SET_INTERNAL_PANEL_POWER\n",
+				Signature()));
+			bool enabled = true;
+			link.Read<bool>(&enabled);
+
+			team_info teamInfo;
+			status_t status = B_PERMISSION_DENIED;
+			if (get_team_info(fClientTeam, &teamInfo) == B_OK
+				&& teamInfo.uid == 0) {
+				status = fDesktop->SetInternalPanelPower(enabled);
+			}
+
+			fLink.StartMessage(status);
+			fLink.Flush();
+			break;
+		}
+
 		case AS_GET_DPMS_STATE:
 		{
 			STRACE(("ServerApp %s: AS_GET_DPMS_STATE\n", Signature()));
@@ -4145,6 +4184,44 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 				LockedDesktopSettings settings(fDesktop);
 				settings.SetCompositedLampEffect(lamp);
 			}
+			break;
+		}
+		case AS_GET_APPEARANCE_SETTINGS:
+		{
+			DesktopSettings settings(fDesktop);
+			appearance_mode mode = B_APPEARANCE_LIGHT;
+			rgb_color accent = BPrivate::AppearanceTheme::DefaultAccent();
+			appearance_schedule sched
+				= BPrivate::AppearanceTheme::DefaultSchedule();
+			settings.GetAppearanceSettings(&mode, &accent, &sched);
+			fLink.StartMessage(B_OK);
+			fLink.Attach<int32>((int32)mode);
+			fLink.Attach<rgb_color>(accent);
+			fLink.Attach<uint8>(sched.dark_start_hour);
+			fLink.Attach<uint8>(sched.dark_end_hour);
+			fLink.Flush();
+			break;
+		}
+		case AS_SET_APPEARANCE_SETTINGS:
+		{
+			uint32 mask = 0;
+			int32 rawMode = B_APPEARANCE_LIGHT;
+			rgb_color accent = BPrivate::AppearanceTheme::DefaultAccent();
+			appearance_schedule schedule
+				= BPrivate::AppearanceTheme::DefaultSchedule();
+
+			status_t status = B_BAD_VALUE;
+			if (link.Read<uint32>(&mask) == B_OK
+				&& link.Read<int32>(&rawMode) == B_OK
+				&& link.Read<rgb_color>(&accent) == B_OK
+				&& link.Read<uint8>(&schedule.dark_start_hour) == B_OK
+				&& link.Read<uint8>(&schedule.dark_end_hour) == B_OK) {
+				status = fDesktop->SetAppearanceSettings(mask,
+					(appearance_mode)rawMode, accent, schedule);
+			}
+
+			fLink.StartMessage(status);
+			fLink.Flush();
 			break;
 		}
 		case AS_GET_COMPOSITED_LAMP_EFFECT:

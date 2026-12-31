@@ -42,6 +42,10 @@ public:
 
 			void				SetUIScale(float scale, bool save);
 			void				SetAutoUIScale(float scale);
+			float				SystemUIScale() const
+									{ return fSystemUIScale; }
+			void				SetSystemUIScale(float scale);
+			bool				ApplyUIScale(float scale);
 
 			void				SetScrollBarInfo(const scroll_bar_info &info);
 			const scroll_bar_info& ScrollBarInfo() const;
@@ -86,6 +90,14 @@ public:
 									// size to colors' size
 
 			rgb_color			UIColor(color_which which) const;
+
+			void				SetAppearanceSettings(uint32 mask,
+									appearance_mode mode, rgb_color accent,
+									const appearance_schedule& schedule,
+									bool save = true);
+			void				GetAppearanceSettings(appearance_mode* mode,
+									rgb_color* accent,
+									appearance_schedule* schedule) const;
 
 			void				SetSubpixelAntialiasing(bool subpix);
 			bool				SubpixelAntialiasing() const;
@@ -135,6 +147,8 @@ private:
 			float				fBoldSize;
 			float				fFixedSize;
 			float				fMenuFontSize;
+			float				fSystemUIScale;
+				// saved; gUIScale may be a workspace's own scale
 				// the font sizes at 100%
 
 			scroll_bar_info		fScrollBarInfo;
@@ -155,6 +169,10 @@ private:
 			uint8				fCompositedGlass;
 			uint8				fCompositedGlassOpacity;
 			bool				fCompositedLampEffect;
+			appearance_mode		fAppearanceMode;
+			rgb_color			fAccentColor;
+			appearance_schedule	fAppearanceSchedule;
+	mutable	BLocker				fAppearanceLock;
 			BString				fControlLook;
 
 			server_read_only_memory& fShared;
