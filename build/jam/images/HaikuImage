@@ -66,7 +66,10 @@ local rawFiles = test-raw.sh canon.cr3 nikon.nef sony.arw iphone.dng leica-mono.
 	sony-a7m4.arw ;
 SEARCH on <raw-test>$(rawFiles) = [ FDirName $(HAIKU_TOP) .github x270 raw ] ;
 AddFilesToHaikuImage home tests raw : <raw-test>$(rawFiles)
-	raw_translator_test stream_buffer_test ;
+	stream_buffer_test ;
+if [ FIsBuildFeatureEnabled libraw ] {
+	AddFilesToHaikuImage home tests raw : raw_translator_test ;
+}
 
 # import what is shared by all images
 include [ FDirName $(HAIKU_BUILD_RULES_DIR) images definitions common-tail ] ;
