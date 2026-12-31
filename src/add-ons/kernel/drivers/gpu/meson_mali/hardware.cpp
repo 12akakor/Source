@@ -29,9 +29,11 @@
 #define		MALI_CLK_SELECT_SECOND		(1u << 31)
 #define		MALI_CLK_FIRST_MASK			0xfffu
 #define		MALI_CLK_FCLK_DIV4			(5u << 9)
+#define		MALI_CLK_FCLK_DIV3			(6u << 9)
 #define		MALI_CLK_ENABLE				(1u << 8)
 	// bits 6:0 are the divider - 1
 #define HHI_MPLL_CNTL6				(0xa5 * 4)
+#define		MPLL_CNTL6_DIV3_ENABLE		(1u << 28)
 #define		MPLL_CNTL6_DIV4_ENABLE		(1u << 29)
 
 #define RESET_BASE					0xc1104000
@@ -56,6 +58,14 @@ static const uint32 kPowerDomains = 3;
 	// GP, PP0, and PP1 with PP2
 static const bigtime_t kPowerTimeout = 100000;
 static const bigtime_t kRegisterTimeout = 10000;
+
+static const int32 kHotTemperature = 80;
+	// Beelink's Android slows the GPU down from here on (its device tree)
+static const int32 kCoolTemperature = 75;
+	// to go back to the fast clock
+static const bigtime_t kFastInterval = 1000000;
+static const bigtime_t kSlowInterval = 10000000;
+	// so the slow clock stays for at least this long
 
 
 static inline uint32
@@ -84,26 +94,39 @@ map_registers(phys_addr_t base, size_t size, addr_t* _address)
 //	#pragma mark - power
 
 
-/*!	Runs the GPU from the first clock at 500 MHz, FCLK_DIV4. That is the
-	default of Beelink's Android (def_clock in its device tree), at the same
-	voltage as all other clocks.
+static void
+disable_clock(mali_info* info)
+{
+	write32(info->hiu + HHI_MALI_CLK_CNTL,
+		read32(info->hiu + HHI_MALI_CLK_CNTL) & ~MALI_CLK_ENABLE);
+}
+
+
+/*!	Runs the GPU from the first clock, at 666 MHz from FCLK_DIV3 or at 500 MHz
+	from FCLK_DIV4. Beelink's Android has both in its device tree, with the same
+	voltage.
 */
 static void
 enable_clock(mali_info* info)
 {
+	uint32 source = info->fast ? MALI_CLK_FCLK_DIV3 : MALI_CLK_FCLK_DIV4;
+	uint32 enable = info->fast
+		? MPLL_CNTL6_DIV3_ENABLE : MPLL_CNTL6_DIV4_ENABLE;
 	uint32 dividers = read32(info->hiu + HHI_MPLL_CNTL6);
-	if ((dividers & MPLL_CNTL6_DIV4_ENABLE) == 0) {
-		INFO("turning FCLK_DIV4 on\n");
-		write32(info->hiu + HHI_MPLL_CNTL6, dividers | MPLL_CNTL6_DIV4_ENABLE);
+	if ((dividers & enable) == 0) {
+		INFO("turning FCLK_DIV%d on\n", info->fast ? 3 : 4);
+		write32(info->hiu + HHI_MPLL_CNTL6, dividers | enable);
 	}
 
 	// change the source only while the clock is off
+	disable_clock(info);
+	read32(info->hiu + HHI_MALI_CLK_CNTL);
+	spin(10);
 	uint32 clock = read32(info->hiu + HHI_MALI_CLK_CNTL)
 		& ~(MALI_CLK_SELECT_SECOND | MALI_CLK_FIRST_MASK);
 	write32(info->hiu + HHI_MALI_CLK_CNTL, clock);
-	write32(info->hiu + HHI_MALI_CLK_CNTL, clock | MALI_CLK_FCLK_DIV4);
-	write32(info->hiu + HHI_MALI_CLK_CNTL,
-		clock | MALI_CLK_FCLK_DIV4 | MALI_CLK_ENABLE);
+	write32(info->hiu + HHI_MALI_CLK_CNTL, clock | source);
+	write32(info->hiu + HHI_MALI_CLK_CNTL, clock | source | MALI_CLK_ENABLE);
 
 	// the clock must run before the first access to the GPU
 	read32(info->hiu + HHI_MALI_CLK_CNTL);
@@ -111,11 +134,37 @@ enable_clock(mali_info* info)
 }
 
 
-static void
-disable_clock(mali_info* info)
+/*!	Picks the clock by the temperature of the SoC, before a job. An idle GPU
+	needs no watching. Without a reading the clock is the slow one; the next
+	try can find the module or the sensor ready.
+*/
+void
+update_clock(mali_info* info)
 {
-	write32(info->hiu + HHI_MALI_CLK_CNTL,
-		read32(info->hiu + HHI_MALI_CLK_CNTL) & ~MALI_CLK_ENABLE);
+	if (system_time() < info->nextReading)
+		return;
+
+	if (info->scpi == NULL && get_module(MESON_SCPI_MODULE_NAME,
+			(module_info**)&info->scpi) != B_OK) {
+		info->scpi = NULL;
+	}
+	int32 celsius;
+	bool known = info->scpi != NULL
+		&& info->scpi->get_temperature(&celsius) == B_OK;
+	bool fast = known
+		&& celsius < (info->fast ? kHotTemperature : kCoolTemperature);
+	info->nextReading = system_time() + (fast ? kFastInterval : kSlowInterval);
+	if (fast == info->fast)
+		return;
+
+	// what was written to the GPU has to arrive before its clock stops
+	read32(info->gpu + MALI_GP + GP_VERSION);
+	info->fast = fast;
+	enable_clock(info);
+	if (known) {
+		INFO("clock %d MHz at %" B_PRId32 " C\n", fast ? 666 : 500, celsius);
+	} else
+		INFO("clock 500 MHz, no temperature\n");
 }
 
 

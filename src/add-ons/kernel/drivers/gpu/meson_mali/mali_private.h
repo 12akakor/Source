@@ -12,6 +12,7 @@
 #include <condition_variable.h>
 #include <device_manager.h>
 #include <lock.h>
+#include <meson_scpi.h>
 
 #include <lima/lima_haiku.h>
 
@@ -99,6 +100,11 @@ struct mali_info {
 	uint32			gpVersion;
 	uint32			ppVersion;
 	bool			powered;
+	bool			fast;
+		// The clock is 666, not 500 MHz. Only the job thread changes this and
+		// the next two.
+	bigtime_t		nextReading;	// of the temperature
+	meson_scpi_module_info* scpi;	// or NULL
 	bool			broken;
 		// a reset failed: the GPU is off and stays off until the next boot
 	bool			unsafe;
@@ -154,6 +160,7 @@ status_t	grow_heap(mali_file* file, mali_buffer* heap);
 // hardware.cpp
 status_t	start_gpu(mali_info* info);
 void		stop_gpu(mali_info* info);
+void		update_clock(mali_info* info);
 status_t	begin_job(mali_info* info, uint32 pipe, phys_addr_t directory);
 void		start_gp(mali_info* info, const uint32* frame);
 void		continue_gp(mali_info* info, uint32 oldEnd, uint32 newEnd);

@@ -93,6 +93,7 @@ report_failure(mali_info* info, mali_job* job, status_t status)
 static status_t
 run_job(mali_info* info, mali_job* job)
 {
+	update_clock(info);
 	status_t status = begin_job(info, job->pipe, job->file->directoryAddress);
 	if (status != B_OK)
 		return status;

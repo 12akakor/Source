@@ -4,7 +4,7 @@ SubDir HAIKU_TOP src add-ons kernel drivers gpu meson_mali ;
 
 SubDirC++Flags -fno-rtti ;
 
-UsePrivateHeaders graphics ;
+UsePrivateHeaders drivers graphics ;
 UsePrivateKernelHeaders ;
 
 KernelAddon meson_mali :

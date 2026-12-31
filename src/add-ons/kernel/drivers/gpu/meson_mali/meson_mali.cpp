@@ -582,6 +582,8 @@ mali_uninit_driver(void* driverCookie)
 	delete_sem(info->jobSemaphore);
 	status_t result;
 	wait_for_thread(info->jobThread, &result);
+	if (info->scpi != NULL)
+		put_module(MESON_SCPI_MODULE_NAME);
 	mutex_destroy(&info->lock);
 	delete info;
 }
